@@ -6,13 +6,19 @@ NS_ASSUME_NONNULL_BEGIN
 
 + (instancetype)shared;
 
+/// Returns YES if `text` is empty, a localized "deleted message" placeholder, or server delete-feed JSON (`{"feedType":14...}`).
++ (BOOL)isPlaceholderOrWipedMessageText:(nullable NSString *)text;
+
 /// True while K.K itself is clearing its backup cache (so file-removal protection allows it).
 @property (nonatomic, assign, readonly) BOOL isClearingCache;
 
 /// Directory where deleted messages metadata and media backups are stored.
 - (NSString *)cacheDirectoryPath;
 
-/// Records a serverLogID as deleted (thread-safe, persisted to disk).
+/// Caches live incoming message text (from Chat list preview, SQLite INSERT, or Push Notifications) before any deletion occurs.
+- (void)cacheLiveMessageText:(nullable NSString *)text forMessageID:(NSString *)messageID;
+
+/// Records a serverLogID as deleted (thread-safe, persisted to disk). Automatically attaches cached live text if `text` is nil.
 - (void)markMessageAsDeleted:(NSString *)messageID originalText:(nullable NSString *)text;
 - (BOOL)isMessageDeleted:(NSString *)messageID;
 - (nullable NSString *)originalTextForDeletedMessage:(NSString *)messageID;

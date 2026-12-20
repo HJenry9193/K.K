@@ -257,6 +257,7 @@ def patch_ipa(
         with open(info_plist_path, "rb") as pf:
             plist = plistlib.load(pf)
 
+        orig_bundle_id = plist.get("CFBundleIdentifier", "com.iwilab.KakaoTalk")
         exec_name = plist.get("CFBundleExecutable", "KakaoTalk")
         app_version = plist.get("CFBundleShortVersionString", "unknown")
         app_exec_path = os.path.join(app_dir, exec_name)
@@ -278,12 +279,34 @@ def patch_ipa(
             with open(info_plist_path, "wb") as pf:
                 plistlib.dump(plist, pf, fmt=plistlib.FMT_BINARY)
 
+        # Always remove Watch/ companion apps: WatchKit apps cannot be sideloaded on personal/SideStore/BariStore
+        # certificates and trigger 'InvalidCompanionAppBundleIdentifier' during installation.
+        for watch_sub in ("Watch", "WatchKit", "com.apple.WatchPlaceholder"):
+            watch_path = os.path.join(app_dir, watch_sub)
+            if os.path.isdir(watch_path):
+                shutil.rmtree(watch_path)
+                print(f"[patch_ipa] Removed {watch_sub}/ to prevent InvalidCompanionAppBundleIdentifier sideload errors.")
+
         if remove_extensions:
-            for sub in ("PlugIns", "Watch", "Extensions"):
+            for sub in ("PlugIns", "Extensions", "AppClips"):
                 sub_path = os.path.join(app_dir, sub)
                 if os.path.isdir(sub_path):
                     shutil.rmtree(sub_path)
                     print(f"[patch_ipa] Removed {sub}/ for free Apple ID sideload compatibility.")
+        elif custom_bundle_id and custom_bundle_id != orig_bundle_id:
+            # Keep extension bundle IDs aligned with custom_bundle_id if PlugIns/ are retained
+            plugins_dir = os.path.join(app_dir, "PlugIns")
+            if os.path.isdir(plugins_dir):
+                for entry in os.listdir(plugins_dir):
+                    ext_plist_path = os.path.join(plugins_dir, entry, "Info.plist")
+                    if os.path.isfile(ext_plist_path):
+                        with open(ext_plist_path, "rb") as epf:
+                            epl = plistlib.load(epf)
+                        ebid = epl.get("CFBundleIdentifier", "")
+                        if ebid.startswith(orig_bundle_id + "."):
+                            epl["CFBundleIdentifier"] = custom_bundle_id + ebid[len(orig_bundle_id) :]
+                            with open(ext_plist_path, "wb") as epf:
+                                plistlib.dump(epl, epf, fmt=plistlib.FMT_BINARY)
 
         # Extract entitlements BEFORE patching Mach-O bytes, then inject LC_LOAD_DYLIB & sign
         frameworks_dir = os.path.join(app_dir, "Frameworks")

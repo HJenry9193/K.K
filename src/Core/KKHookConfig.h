@@ -5,14 +5,12 @@
 // ============================================================================
 
 #define KK_TWEAK_NAME @"K.K"
-#define KK_TWEAK_VERSION @"0.1.0"
+#define KK_TWEAK_VERSION @"0.1.1"
 
 // LocoChatLogObjectType.deletedMask bitflag in SQLite `Message.type` column (1 << 14 = 16384)
 static const int64_t kKKDeletedMessageTypeMask __attribute__((unused)) = 0x4000;
 
 // 1. Settings Screen (KakaoTalk v26.11.1)
-// Main Settings VC: _TtC9KakaoTalk26MainSettingsViewController
-// TableView DataSource & Delegate: _TtC11TalkAppBase19SettingsViewActions
 static NSString *const kKKMainSettingsVCClassName   __attribute__((unused)) = @"_TtC9KakaoTalk26MainSettingsViewController";
 static NSString *const kKKSettingsActionsClassName  __attribute__((unused)) = @"_TtC11TalkAppBase19SettingsViewActions";
 
@@ -33,7 +31,7 @@ static NSString *const kKKLeverageMessageClassName  __attribute__((unused)) = @"
 static NSString *const kKKPlusLeverageMsgClassName  __attribute__((unused)) = @"_TtC11TalkAppBase19PlusLeverageMessage";
 static NSString *const kKKUniversalMessageClassName __attribute__((unused)) = @"_TtC11TalkAppBase16UniversalMessage";
 
-// 3. Stealth Read — TalkSharedBase `Chat` & DecunreadProcessBuffer queue label
+// 3. Stealth Read & Chat List Preview — TalkSharedBase `Chat` & DecunreadProcessBuffer queue label
 static NSString *const kKKChatEntityClassName       __attribute__((unused)) = @"Chat";
 static const char *const kKKDecunreadQueueLabel     __attribute__((unused)) = "io.DecunreadBuffer";
 
@@ -42,19 +40,54 @@ static NSString *const kKKMainTabBarVCClassName     __attribute__((unused)) = @"
 static NSString *const kKKMainTabBarViewClassName   __attribute__((unused)) = @"_TtC9KakaoTalk14MainTabBarView";
 static NSString *const kKKMainTabBarButtonClassName __attribute__((unused)) = @"_TtC9KakaoTalk16MainTabBarButton";
 
-// 5. AdFitPM & In-App Ads (KakaoTalk v26.11.1)
+// 5. AdFitPM & In-App Ads (KakaoTalk v26.11.1 — Friends, Updated Profiles, Chats, OpenChat, More, ShortForm)
 static NSString *const kKKBizBoardNativeAdClassName __attribute__((unused)) = @"_TtC7AdFitPM16BizBoardNativeAd";
+static NSString *const kKKBizBoardProviderClassName __attribute__((unused)) = @"_TtC7AdFitPM16BizBoardProvider";
 
 static NSString *const kKKAdViewClassSubstrings[] __attribute__((unused)) = {
-    @"ChatListADCollectionCell",
-    @"ChatsListAdCell",
-    @"LocalBizboardUIView",
-    @"OpenChatBizBoardView",
-    @"AdFitAdView",
-    @"VirtualAdView",
+    @"BizboardCell",
+    @"BizBoardCell",
+    @"BizboardCollectionCell",
+    @"ChatsGlobalBizboardCell",
+    @"FriendsListGlobalBizboardCell",
+    @"FriendsBirthdayListBizboardCell",
+    @"GlobalBizboardCollectionCell",
+    @"GlobalBizBoardCell",
+    @"BizBoardAdView",
+    @"BizBoardMediaView",
     @"BizboardMainMediaContainer",
     @"BizboardAdIconContainer",
+    @"LocalBizboardUIView",
+    @"OpenChatBizBoardView",
     @"BizBoardBanner",
+    @"UpdateProfileADSlotCell",
+    @"ProfileADFeedCell",
+    @"FriendFeedADCell",
+    @"PlusFriendAdCell",
+    @"PlusFriendADSectionCell",
+    @"PlusFriendsAdSectionCell",
+    @"PlusFriendsAdCollectionViewCell",
+    @"RecommendListPlusFriendAdCell",
+    @"RecommendListPlusFriendADSectionCell",
+    @"RecommendListPlusFriendsAdCollectionViewCell",
+    @"ChatListADCollectionCell",
+    @"ChatsListAdCell",
+    @"ShortFormTabContentADCell",
+    @"NativeADUIView",
+    @"AdFitGlobalBannerAdView",
+    @"AdFitBannerAdView",
+    @"AdFitFlexibleView",
+    @"AdFitAdView",
+    @"AdFitMediaView",
+    @"VirtualAdView",
+    @"NasAdView",
+    @"QuickViewAdView",
+    @"BannerWrappedView",
+    @"PlainNativeAdView",
+    @"MultiNativeAdView",
+    @"LaunchNativeAdView",
+    @"VTAdView",
     @"BannerAdView"
 };
-static const NSUInteger kKKAdViewClassSubstringCount __attribute__((unused)) = 10;
+static const NSUInteger kKKAdViewClassSubstringCount __attribute__((unused)) =
+    sizeof(kKKAdViewClassSubstrings) / sizeof(kKKAdViewClassSubstrings[0]);

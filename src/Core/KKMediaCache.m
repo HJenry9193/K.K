@@ -2,10 +2,14 @@
 #import "KKRuntimeHelper.h"
 
 static NSString *const kKKDeletedIndexFile = @"deleted_messages.plist";
+static NSString *const kKKLiveTextIndexFile = @"live_message_texts.plist";
+static const NSUInteger kKKMaxLiveTextCacheCount = 2500;
 
 @interface KKMediaCache ()
 @property (nonatomic, strong) NSString *baseDir;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *deletedMessages;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *liveTextCache;
+@property (nonatomic, strong) NSMutableArray<NSString *> *liveTextOrder;
 @property (nonatomic, strong) dispatch_queue_t ioQueue;
 @property (nonatomic, assign, readwrite) BOOL isClearingCache;
 @end
@@ -19,6 +23,32 @@ static NSString *const kKKDeletedIndexFile = @"deleted_messages.plist";
         instance = [[KKMediaCache alloc] init];
     });
     return instance;
+}
+
++ (BOOL)isPlaceholderOrWipedMessageText:(nullable NSString *)text {
+    if (text.length == 0) return YES;
+    NSString *trimmed = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (trimmed.length == 0) return YES;
+    if ([trimmed isEqualToString:@"삭제된 메시지입니다."] ||
+        [trimmed isEqualToString:@"Deleted message."] ||
+        [trimmed isEqualToString:@"{}"]) {
+        return YES;
+    }
+    if ([trimmed hasPrefix:@"{"] && [trimmed containsString:@"\"feedType\""]) {
+        return YES;
+    }
+    return NO;
+}
+
++ (nullable NSString *)sanitizeOriginalText:(nullable NSString *)text {
+    if ([self isPlaceholderOrWipedMessageText:text]) {
+        return nil;
+    }
+    if ([text hasPrefix:@"[삭제됨] "]) {
+        NSString *stripped = [text substringFromIndex:[@"[삭제됨] " length]];
+        return [self isPlaceholderOrWipedMessageText:stripped] ? nil : stripped;
+    }
+    return text;
 }
 
 - (instancetype)init {
@@ -36,6 +66,11 @@ static NSString *const kKKDeletedIndexFile = @"deleted_messages.plist";
         NSString *indexPath = [_baseDir stringByAppendingPathComponent:kKKDeletedIndexFile];
         NSDictionary *loaded = [NSDictionary dictionaryWithContentsOfFile:indexPath];
         _deletedMessages = loaded ? [loaded mutableCopy] : [NSMutableDictionary dictionary];
+
+        NSString *livePath = [_baseDir stringByAppendingPathComponent:kKKLiveTextIndexFile];
+        NSDictionary *loadedLive = [NSDictionary dictionaryWithContentsOfFile:livePath];
+        _liveTextCache = loadedLive ? [loadedLive mutableCopy] : [NSMutableDictionary dictionary];
+        _liveTextOrder = [NSMutableArray arrayWithArray:_liveTextCache.allKeys];
     }
     return self;
 }
@@ -49,19 +84,60 @@ static NSString *const kKKDeletedIndexFile = @"deleted_messages.plist";
     [self.deletedMessages writeToFile:indexPath atomically:YES];
 }
 
+- (void)persistLiveCacheLocked {
+    NSString *livePath = [self.baseDir stringByAppendingPathComponent:kKKLiveTextIndexFile];
+    [self.liveTextCache writeToFile:livePath atomically:YES];
+}
+
+- (void)cacheLiveMessageText:(nullable NSString *)text forMessageID:(NSString *)messageID {
+    if (messageID.length == 0 || [messageID isEqualToString:@"0"]) return;
+    NSString *cleanText = [KKMediaCache sanitizeOriginalText:text];
+    if (cleanText.length == 0) return;
+
+    dispatch_sync(self.ioQueue, ^{
+        NSString *prev = self.liveTextCache[messageID];
+        if (![prev isEqualToString:cleanText]) {
+            if (!prev) {
+                [self.liveTextOrder addObject:messageID];
+                if (self.liveTextOrder.count > kKKMaxLiveTextCacheCount) {
+                    NSString *oldest = self.liveTextOrder.firstObject;
+                    if (oldest) {
+                        [self.liveTextCache removeObjectForKey:oldest];
+                        [self.liveTextOrder removeObjectAtIndex:0];
+                    }
+                }
+            }
+            self.liveTextCache[messageID] = cleanText;
+            [self persistLiveCacheLocked];
+        }
+
+        // If already marked deleted without text, backfill immediately
+        NSString *delExisting = self.deletedMessages[messageID];
+        if (delExisting && delExisting.length == 0) {
+            self.deletedMessages[messageID] = cleanText;
+            [self persistIndexLocked];
+        }
+    });
+}
+
 - (void)markMessageAsDeleted:(NSString *)messageID originalText:(nullable NSString *)text {
     if (messageID.length == 0 || [messageID isEqualToString:@"0"]) return;
+    NSString *cleanText = [KKMediaCache sanitizeOriginalText:text];
     __block BOOL changed = NO;
     dispatch_sync(self.ioQueue, ^{
+        NSString *resolvedText = cleanText;
+        if (resolvedText.length == 0) {
+            resolvedText = self.liveTextCache[messageID];
+        }
         NSString *existing = self.deletedMessages[messageID];
-        if (!existing || (existing.length == 0 && text.length > 0)) {
-            self.deletedMessages[messageID] = text ?: @"";
+        if (!existing || (existing.length == 0 && resolvedText.length > 0)) {
+            self.deletedMessages[messageID] = resolvedText ?: @"";
             [self persistIndexLocked];
             changed = YES;
         }
     });
     if (changed) {
-        KKLog(@"Recorded deleted serverLogID=%@", messageID);
+        KKLog(@"Recorded deleted serverLogID=%@ (hasText=%d)", messageID, cleanText.length > 0);
     }
 }
 
@@ -79,6 +155,9 @@ static NSString *const kKKDeletedIndexFile = @"deleted_messages.plist";
     __block NSString *text = nil;
     dispatch_sync(self.ioQueue, ^{
         text = self.deletedMessages[messageID];
+        if (text.length == 0) {
+            text = self.liveTextCache[messageID];
+        }
     });
     return text.length > 0 ? text : nil;
 }
@@ -168,6 +247,8 @@ static NSString *const kKKDeletedIndexFile = @"deleted_messages.plist";
             [fm removeItemAtPath:fullPath error:nil];
         }
         [self.deletedMessages removeAllObjects];
+        [self.liveTextCache removeAllObjects];
+        [self.liveTextOrder removeAllObjects];
     });
     self.isClearingCache = NO;
     KKLog(@"Cleared all K.K media backup cache.");

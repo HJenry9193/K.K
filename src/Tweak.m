@@ -17,15 +17,22 @@ static void KKInstallAllHooks(void) {
 __attribute__((constructor))
 static void KKInitializeTweak(void) {
     @autoreleasepool {
-        // Ensure we only activate inside KakaoTalk main app process
+        // Ensure we only activate inside KakaoTalk main app (never inside .appex extensions).
+        // Supports standard installs, custom sideload bundle IDs, and LiveContainer host processes!
+        NSString *bundlePath = [[NSBundle mainBundle] bundlePath] ?: @"";
+        if ([bundlePath hasSuffix:@".appex"]) {
+            return;
+        }
+#ifndef KK_SIDELOAD
         NSString *bundleID = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
         NSString *procName = [[NSProcessInfo processInfo] processName] ?: @"";
         if (![procName isEqualToString:@"KakaoTalk"] &&
             ![bundleID hasPrefix:@"com.iwilab.KakaoTalk"]) {
-            // Note: Sideloaded IPAs often have a modified bundle ID (e.g. com.iwilab.KakaoTalk.ABC123),
-            // while executable processName remains "KakaoTalk". Supporting both ensures sideload compatibility!
             return;
         }
+#else
+        NSString *bundleID = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
+#endif
 
         [KKPreferences shared];
         [KKMediaCache shared];

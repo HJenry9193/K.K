@@ -1,6 +1,6 @@
 Package: com.kk.tweak
 Name: K.K
-Version: 0.1.0
+Version: 0.1.1
 Architecture: iphoneos-arm64
 Description: All-in-one tweak for KakaoTalk iOS (Anti-Delete, Stealth Read, AdBlock, Tab Cleaner, Partial Copy).
 Maintainer: Sihun
