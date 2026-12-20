@@ -26,6 +26,7 @@ KK_FILES = \
 	src/Hooks/SettingsInjection.m
 
 KK_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Wno-unused-parameter -Wno-unused-variable -Isrc -Isrc/Core -Isrc/UI -Isrc/Hooks
+KK_LDFLAGS = -Wl,-dead_strip_dylibs
 KK_FRAMEWORKS = UIKit Foundation CoreGraphics QuartzCore
 
 ifeq ($(SIDELOAD),1)

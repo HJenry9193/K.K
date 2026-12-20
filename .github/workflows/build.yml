@@ -50,19 +50,18 @@ jobs:
           mkdir -p "$HOME/theos/sdks"
           mv "$HOME/theos-sdks"/*.sdk "$HOME/theos/sdks/"
           rm -rf "$HOME/theos-sdks"
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
 
       - name: Build Rootless Jailbreak Package (.deb)
-        env:
-          THEOS: ${{ runner.home }}/theos
         run: |
+          export THEOS="$HOME/theos"
           make clean
           make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
           ls -lh packages/*.deb
 
       - name: Build Standalone Sideload Dylib (KK.dylib)
-        env:
-          THEOS: ${{ runner.home }}/theos
         run: |
+          export THEOS="$HOME/theos"
           make clean
           make FINALPACKAGE=1 SIDELOAD=1
           mkdir -p dist
@@ -76,7 +75,7 @@ jobs:
           ldid -S dist/KK.dylib
           file dist/KK.dylib
           otool -L dist/KK.dylib
-          if otool -L dist/KK.dylib | grep -E "CydiaSubstrate|libsqlite3"; then
+          if otool -L dist/KK.dylib | grep -iE "substrate|libsqlite3"; then
             echo "Error: Unexpected external runtime dependency linked into KK.dylib!"
             exit 1
           fi
@@ -218,7 +217,7 @@ jobs:
         run: |
           {
             echo "## K.K Build Results"
-            echo "- **Rootless Jailbreak (`.deb`)**: \`KK-rootless-deb\`"
+            echo "- **Rootless Jailbreak (\`.deb\`)**: \`KK-rootless-deb\`"
             echo "- **Standalone Dylib (\`KK.dylib\`)**: \`KK-sideload-dylib\`"
             if [ "${{ steps.base_ipa.outputs.found }}" = "true" ]; then
               echo "- **Patched IPA**: \`KakaoTalk-KK-Patched-IPA\` (\`${{ steps.build_ipa.outputs.ipa_path }}\`)"
