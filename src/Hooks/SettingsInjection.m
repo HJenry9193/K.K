@@ -176,6 +176,17 @@ static BOOL KKIsAppendedKKSection(UITableView *tableView, NSInteger section) {
     return [self kk_tableView:tableView canMoveRowAtIndexPath:indexPath];
 }
 
+- (NSIndexPath *)kk_tableView:(UITableView *)tableView
+    targetIndexPathForMoveFromRowAtIndexPath:(NSIndexPath *)sourceIndexPath
+                         toProposedIndexPath:(NSIndexPath *)proposedDestinationIndexPath {
+    if (KKIsAppendedKKSection(tableView, proposedDestinationIndexPath.section)) {
+        return sourceIndexPath;
+    }
+    return [self kk_tableView:tableView
+        targetIndexPathForMoveFromRowAtIndexPath:sourceIndexPath
+                             toProposedIndexPath:proposedDestinationIndexPath];
+}
+
 - (UIContextMenuConfiguration *)kk_tableView:(UITableView *)tableView
     contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath
                                         point:(CGPoint)point {
@@ -213,6 +224,7 @@ void KKInitSettingsInjectionHooks(void) {
     [KKRuntimeHelper swizzleInstanceMethodOnClass:actionsClass originalSelector:@selector(tableView:shouldIndentWhileEditingRowAtIndexPath:) swizzledSelector:@selector(kk_tableView:shouldIndentWhileEditingRowAtIndexPath:) swizzledImpClass:imp];
     [KKRuntimeHelper swizzleInstanceMethodOnClass:actionsClass originalSelector:@selector(tableView:editingStyleForRowAtIndexPath:) swizzledSelector:@selector(kk_tableView:editingStyleForRowAtIndexPath:) swizzledImpClass:imp];
     [KKRuntimeHelper swizzleInstanceMethodOnClass:actionsClass originalSelector:@selector(tableView:canMoveRowAtIndexPath:) swizzledSelector:@selector(kk_tableView:canMoveRowAtIndexPath:) swizzledImpClass:imp];
+    [KKRuntimeHelper swizzleInstanceMethodOnClass:actionsClass originalSelector:@selector(tableView:targetIndexPathForMoveFromRowAtIndexPath:toProposedIndexPath:) swizzledSelector:@selector(kk_tableView:targetIndexPathForMoveFromRowAtIndexPath:toProposedIndexPath:) swizzledImpClass:imp];
     [KKRuntimeHelper swizzleInstanceMethodOnClass:actionsClass originalSelector:@selector(tableView:contextMenuConfigurationForRowAtIndexPath:point:) swizzledSelector:@selector(kk_tableView:contextMenuConfigurationForRowAtIndexPath:point:) swizzledImpClass:imp];
     [KKRuntimeHelper swizzleInstanceMethodOnClass:actionsClass originalSelector:@selector(tableView:trailingSwipeActionsConfigurationForRowAtIndexPath:) swizzledSelector:@selector(kk_tableView:trailingSwipeActionsConfigurationForRowAtIndexPath:) swizzledImpClass:imp];
 }

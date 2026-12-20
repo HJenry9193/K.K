@@ -65,10 +65,11 @@ static void KKFlushDeferredReadReceiptsOnReply(void) {
 }
 
 static void kk_dispatch_sync(dispatch_queue_t queue, DISPATCH_NOESCAPE dispatch_block_t block) {
-    if (queue && block && [KKPreferences shared].stealthRead) {
+    if (queue && block) {
+        // Fast pure-C check on queue label first so 99.99% of dispatch_sync calls touch zero ObjC objects
         const char *label = dispatch_queue_get_label(queue);
-        if (label && strcmp(label, kKKDecunreadQueueLabel) == 0) {
-            if (!KKIsReadAllowedNow()) {
+        if (label && label[0] == 'i' && strcmp(label, kKKDecunreadQueueLabel) == 0) {
+            if ([KKPreferences shared].stealthRead && !KKIsReadAllowedNow()) {
                 os_unfair_lock_lock(&gKKReadLock);
                 if (gKKDeferredBlockPtr) {
                     _Block_release(gKKDeferredBlockPtr);
@@ -122,12 +123,16 @@ static void kk_dispatch_sync(dispatch_queue_t queue, DISPATCH_NOESCAPE dispatch_
 @end
 
 void KKInitStealthReadHooks(void) {
-    struct kk_rebinding rebindings[] = {
-        { "dispatch_sync", (void *)kk_dispatch_sync, (void **)&orig_dispatch_sync }
-    };
-    kk_rebind_symbols(rebindings, 1);
-    if (!orig_dispatch_sync) {
-        orig_dispatch_sync = dlsym(RTLD_DEFAULT, "dispatch_sync");
+    static BOOL cHookInstalled = NO;
+    if (!cHookInstalled) {
+        struct kk_rebinding rebindings[] = {
+            { "dispatch_sync", (void *)kk_dispatch_sync, (void **)&orig_dispatch_sync }
+        };
+        kk_rebind_symbols(rebindings, 1);
+        if (!orig_dispatch_sync) {
+            orig_dispatch_sync = dlsym(RTLD_DEFAULT, "dispatch_sync");
+        }
+        cHookInstalled = YES;
     }
 
     Class chatCls = NSClassFromString(kKKChatEntityClassName);

@@ -11,18 +11,46 @@
 // Hiding arranged subviews in `UIStackView` automatically redistributes remaining tabs.
 // ============================================================================
 
-static NSString *KKUnwrappedControllerDescribe(UIViewController *vc) {
-    if (!vc) return @"";
-    NSMutableString *desc = [NSMutableString stringWithFormat:@"%@ %@",
-                             NSStringFromClass([vc class]),
-                             vc.tabBarItem.title ?: vc.title ?: @""];
+static void KKAppendControllerDescriptionRecursive(UIViewController *vc, NSMutableString *desc, NSUInteger depth) {
+    if (!vc || depth > 2) return;
+    [desc appendFormat:@" %@ %@ %@",
+     NSStringFromClass([vc class]),
+     vc.tabBarItem.title ?: @"",
+     vc.title ?: @""];
     if ([vc isKindOfClass:[UINavigationController class]]) {
         UIViewController *root = ((UINavigationController *)vc).viewControllers.firstObject;
-        if (root) {
-            [desc appendFormat:@" %@ %@", NSStringFromClass([root class]), root.title ?: @""];
+        KKAppendControllerDescriptionRecursive(root, desc, depth + 1);
+    } else {
+        for (UIViewController *child in vc.childViewControllers) {
+            KKAppendControllerDescriptionRecursive(child, desc, depth + 1);
         }
     }
+}
+
+static NSString *KKUnwrappedControllerDescribe(UIViewController *vc) {
+    if (!vc) return @"";
+    NSMutableString *desc = [NSMutableString string];
+    KKAppendControllerDescriptionRecursive(vc, desc, 0);
     return desc;
+}
+
+static void KKCollectViewTextRecursive(UIView *view, NSMutableString *outInfo, NSUInteger depth) {
+    if (!view || depth > 3) return;
+    if (view.accessibilityLabel.length > 0) {
+        [outInfo appendFormat:@" %@", view.accessibilityLabel];
+    }
+    if (view.accessibilityIdentifier.length > 0) {
+        [outInfo appendFormat:@" %@", view.accessibilityIdentifier];
+    }
+    if ([view isKindOfClass:[UILabel class]]) {
+        NSString *t = ((UILabel *)view).text;
+        if (t.length > 0) {
+            [outInfo appendFormat:@" %@", t];
+        }
+    }
+    for (UIView *sub in view.subviews) {
+        KKCollectViewTextRecursive(sub, outInfo, depth + 1);
+    }
 }
 
 static BOOL KKShouldHideTabString(NSString *combinedInfo) {
@@ -91,12 +119,7 @@ static void KKApplyTabVisibilityOnMainTabBarView(UIView *tabBarView, UITabBarCon
     for (NSUInteger i = 0; i < buttons.count; i++) {
         UIView *btn = buttons[i];
         NSMutableString *info = [NSMutableString string];
-        if (btn.accessibilityLabel.length > 0) {
-            [info appendString:btn.accessibilityLabel];
-        }
-        if (btn.accessibilityIdentifier.length > 0) {
-            [info appendFormat:@" %@", btn.accessibilityIdentifier];
-        }
+        KKCollectViewTextRecursive(btn, info, 0);
         if (vcs && i < vcs.count) {
             [info appendFormat:@" %@", KKUnwrappedControllerDescribe(vcs[i])];
         }
@@ -163,21 +186,24 @@ void KKInitTabCleanerHooks(void) {
                                      swizzledImpClass:[KKTabCleanerHooks class]];
     }
 
-    // Live-apply whenever preferences change in K.K Settings
-    [[NSNotificationCenter defaultCenter] addObserverForName:KKPreferencesDidChangeNotification
-                                                      object:nil
-                                                       queue:[NSOperationQueue mainQueue]
-                                                  usingBlock:^(__unused NSNotification *note) {
-        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-            if ([scene isKindOfClass:[UIWindowScene class]]) {
-                for (UIWindow *window in ((UIWindowScene *)scene).windows) {
-                    UIView *tabBar = KKFindMainTabBarViewInHierarchy(window);
-                    if (tabBar) {
-                        UIViewController *owner = [KKRuntimeHelper owningViewControllerForView:tabBar];
-                        KKApplyTabVisibilityOnMainTabBarView(tabBar, [owner isKindOfClass:[UITabBarController class]] ? (UITabBarController *)owner : nil);
+    // Live-apply whenever preferences change in K.K Settings (register once)
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        [[NSNotificationCenter defaultCenter] addObserverForName:KKPreferencesDidChangeNotification
+                                                          object:nil
+                                                           queue:[NSOperationQueue mainQueue]
+                                                      usingBlock:^(__unused NSNotification *note) {
+            for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+                if ([scene isKindOfClass:[UIWindowScene class]]) {
+                    for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+                        UIView *tabBar = KKFindMainTabBarViewInHierarchy(window);
+                        if (tabBar) {
+                            UIViewController *owner = [KKRuntimeHelper owningViewControllerForView:tabBar];
+                            KKApplyTabVisibilityOnMainTabBarView(tabBar, [owner isKindOfClass:[UITabBarController class]] ? (UITabBarController *)owner : nil);
+                        }
                     }
                 }
             }
-        }
-    }];
+        }];
+    });
 }

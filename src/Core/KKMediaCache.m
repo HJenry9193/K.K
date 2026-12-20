@@ -84,7 +84,7 @@ static NSString *const kKKDeletedIndexFile = @"deleted_messages.plist";
 }
 
 - (BOOL)backupFileBeforeDeletion:(NSString *)sourcePath {
-    if (sourcePath.length == 0) return NO;
+    if (sourcePath.length == 0 || [sourcePath hasPrefix:self.baseDir]) return NO;
     NSFileManager *fm = [NSFileManager defaultManager];
     if (![fm fileExistsAtPath:sourcePath]) return NO;
 

@@ -3,6 +3,8 @@
 #import <dlfcn.h>
 #import <unistd.h>
 #import <os/lock.h>
+#import <mach-o/dyld.h>
+#import <mach-o/loader.h>
 #import "KKHooks.h"
 #import "KKPreferences.h"
 #import "KKMediaCache.h"
@@ -105,7 +107,8 @@ static NSString *KKRewriteMessageDeleteSQLIfNeeded(const char *zSql, int nByte, 
                 }
             }
         }
-        NSString *rewritten = [sql stringByReplacingOccurrencesOfString:@"(type | 16384)" withString:@"(type | 0)"];
+        // Replace "(type | 16384)" (14 chars) with "(type |     0)" (14 chars) so byte offsets and pzTail remain 1:1!
+        NSString *rewritten = [sql stringByReplacingOccurrencesOfString:@"(type | 16384)" withString:@"(type |     0)"];
         KKLog(@"AntiDelete SQL intercepted & neutralized: %@", sql);
         return rewritten;
     }
@@ -119,7 +122,11 @@ static int kk_sqlite3_prepare_v2(sqlite3 *db, const char *zSql, int nByte, sqlit
     int rc;
     if (rewritten) {
         const char *utf8 = [rewritten UTF8String];
-        rc = orig_sqlite3_prepare_v2(db, utf8, -1, ppStmt, NULL);
+        const char *rewrittenTail = NULL;
+        rc = orig_sqlite3_prepare_v2(db, utf8, -1, ppStmt, pzTail ? &rewrittenTail : NULL);
+        if (pzTail) {
+            *pzTail = rewrittenTail ? (zSql + (rewrittenTail - utf8)) : zSql;
+        }
     } else {
         rc = orig_sqlite3_prepare_v2(db, zSql, nByte, ppStmt, pzTail);
     }
@@ -135,7 +142,11 @@ static int kk_sqlite3_prepare_v3(sqlite3 *db, const char *zSql, int nByte, unsig
     int rc;
     if (rewritten) {
         const char *utf8 = [rewritten UTF8String];
-        rc = orig_sqlite3_prepare_v3(db, utf8, -1, prepFlags, ppStmt, NULL);
+        const char *rewrittenTail = NULL;
+        rc = orig_sqlite3_prepare_v3(db, utf8, -1, prepFlags, ppStmt, pzTail ? &rewrittenTail : NULL);
+        if (pzTail) {
+            *pzTail = rewrittenTail ? (zSql + (rewrittenTail - utf8)) : zSql;
+        }
     } else {
         rc = orig_sqlite3_prepare_v3(db, zSql, nByte, prepFlags, ppStmt, pzTail);
     }
@@ -362,40 +373,89 @@ static int kk_unlink(const char *path) {
 
 @end
 
-void KKInitAntiDeleteHooks(void) {
-    // Resolve helper column inspection functions directly from KakaoTalk's SQLCipher.framework
-    void *sqlcipherHandle = dlopen("@rpath/SQLCipher.framework/SQLCipher", RTLD_LAZY | RTLD_NOLOAD);
-    if (!sqlcipherHandle) {
-        // Locate loaded SQLCipher image via dyld if @rpath lookup differs
-        sqlcipherHandle = RTLD_DEFAULT;
+/// Checks whether a Mach-O image links against SQLCipher.framework (as opposed to /usr/lib/libsqlite3.dylib).
+/// KakaoTalk embeds frameworks linking SQLCipher (KakaoTalk, GRDB, GRDBSQLCipher, TalkSharedBase) AND
+/// third-party frameworks linking system /usr/lib/libsqlite3.dylib (CommonUmbrella, onepass).
+/// Selective rebinding prevents ever mixing SQLCipher functions with system libsqlite3 handles!
+static BOOL KKImageLinksSQLCipher(const struct mach_header *header) {
+    if (!header || header->magic != MH_MAGIC_64) {
+        return NO;
     }
-    orig_sqlite3_column_count = (int (*)(sqlite3_stmt *))dlsym(sqlcipherHandle, "sqlite3_column_count");
-    orig_sqlite3_column_name  = (const char *(*)(sqlite3_stmt *, int))dlsym(sqlcipherHandle, "sqlite3_column_name");
+    const struct mach_header_64 *h64 = (const struct mach_header_64 *)header;
+    uintptr_t cur = (uintptr_t)h64 + sizeof(struct mach_header_64);
+    for (uint32_t i = 0; i < h64->ncmds; i++) {
+        const struct load_command *lc = (const struct load_command *)cur;
+        if (lc->cmdsize == 0) break;
+        if (lc->cmd == LC_LOAD_DYLIB || lc->cmd == LC_LOAD_WEAK_DYLIB || lc->cmd == LC_REEXPORT_DYLIB) {
+            const struct dylib_command *dc = (const struct dylib_command *)lc;
+            if (dc->dylib.name.offset < lc->cmdsize) {
+                const char *depName = (const char *)lc + dc->dylib.name.offset;
+                if (strstr(depName, "SQLCipher") != NULL) {
+                    return YES;
+                }
+            }
+        }
+        cur += lc->cmdsize;
+    }
+    return NO;
+}
 
-    // 1. Rebind SQLCipher & POSIX unlink symbols across KakaoTalk and GRDB frameworks
-    struct kk_rebinding rebindings[] = {
+static void KKRebindSQLCipherImageCallback(const struct mach_header *header, intptr_t slide) {
+    if (!KKImageLinksSQLCipher(header)) {
+        return;
+    }
+    struct kk_rebinding sqliteRebindings[] = {
         { "sqlite3_prepare_v2",   (void *)kk_sqlite3_prepare_v2,   (void **)&orig_sqlite3_prepare_v2 },
         { "sqlite3_prepare_v3",   (void *)kk_sqlite3_prepare_v3,   (void **)&orig_sqlite3_prepare_v3 },
         { "sqlite3_bind_int",     (void *)kk_sqlite3_bind_int,     (void **)&orig_sqlite3_bind_int },
         { "sqlite3_bind_int64",   (void *)kk_sqlite3_bind_int64,   (void **)&orig_sqlite3_bind_int64 },
         { "sqlite3_column_int",   (void *)kk_sqlite3_column_int,   (void **)&orig_sqlite3_column_int },
         { "sqlite3_column_int64", (void *)kk_sqlite3_column_int64, (void **)&orig_sqlite3_column_int64 },
-        { "sqlite3_finalize",     (void *)kk_sqlite3_finalize,     (void **)&orig_sqlite3_finalize },
-        { "unlink",               (void *)kk_unlink,               (void **)&orig_unlink }
+        { "sqlite3_finalize",     (void *)kk_sqlite3_finalize,     (void **)&orig_sqlite3_finalize }
     };
-    kk_rebind_symbols(rebindings, sizeof(rebindings) / sizeof(rebindings[0]));
+    kk_rebind_symbols_image(header, slide, sqliteRebindings, sizeof(sqliteRebindings) / sizeof(sqliteRebindings[0]));
+}
 
-    // Defensive dlsym fallbacks in case any symbol was not yet rebound at constructor time
-    if (!orig_sqlite3_prepare_v2)   orig_sqlite3_prepare_v2   = dlsym(sqlcipherHandle, "sqlite3_prepare_v2");
-    if (!orig_sqlite3_prepare_v3)   orig_sqlite3_prepare_v3   = dlsym(sqlcipherHandle, "sqlite3_prepare_v3");
-    if (!orig_sqlite3_bind_int)     orig_sqlite3_bind_int     = dlsym(sqlcipherHandle, "sqlite3_bind_int");
-    if (!orig_sqlite3_bind_int64)   orig_sqlite3_bind_int64   = dlsym(sqlcipherHandle, "sqlite3_bind_int64");
-    if (!orig_sqlite3_column_int)   orig_sqlite3_column_int   = dlsym(sqlcipherHandle, "sqlite3_column_int");
-    if (!orig_sqlite3_column_int64) orig_sqlite3_column_int64 = dlsym(sqlcipherHandle, "sqlite3_column_int64");
-    if (!orig_sqlite3_finalize)     orig_sqlite3_finalize     = dlsym(sqlcipherHandle, "sqlite3_finalize");
-    if (!orig_unlink)               orig_unlink               = dlsym(RTLD_DEFAULT, "unlink");
+void KKInitAntiDeleteHooks(void) {
+    static BOOL cHooksInstalled = NO;
+    if (!cHooksInstalled) {
+        // Resolve functions explicitly from KakaoTalk's bundled SQLCipher.framework (works on both Jailbreak & Sideload)
+        NSString *fwDir = [[NSBundle mainBundle] privateFrameworksPath];
+        NSString *sqlcipherPath = [fwDir stringByAppendingPathComponent:@"SQLCipher.framework/SQLCipher"];
+        void *sqlcipherHandle = sqlcipherPath.length > 0 ? dlopen(sqlcipherPath.UTF8String, RTLD_LAZY) : NULL;
+        if (!sqlcipherHandle) {
+            sqlcipherHandle = dlopen("@rpath/SQLCipher.framework/SQLCipher", RTLD_LAZY);
+        }
 
-    // 2. Protect media files from NSFileManager removal
+        if (sqlcipherHandle) {
+            orig_sqlite3_prepare_v2   = dlsym(sqlcipherHandle, "sqlite3_prepare_v2");
+            orig_sqlite3_prepare_v3   = dlsym(sqlcipherHandle, "sqlite3_prepare_v3");
+            orig_sqlite3_bind_int     = dlsym(sqlcipherHandle, "sqlite3_bind_int");
+            orig_sqlite3_bind_int64   = dlsym(sqlcipherHandle, "sqlite3_bind_int64");
+            orig_sqlite3_column_int   = dlsym(sqlcipherHandle, "sqlite3_column_int");
+            orig_sqlite3_column_int64 = dlsym(sqlcipherHandle, "sqlite3_column_int64");
+            orig_sqlite3_column_count = dlsym(sqlcipherHandle, "sqlite3_column_count");
+            orig_sqlite3_column_name  = dlsym(sqlcipherHandle, "sqlite3_column_name");
+            orig_sqlite3_finalize     = dlsym(sqlcipherHandle, "sqlite3_finalize");
+
+            // 1a. Rebind sqlite3_* ONLY in images that link SQLCipher.framework
+            _dyld_register_func_for_add_image(KKRebindSQLCipherImageCallback);
+        } else {
+            KKLog(@"AntiDelete warning: SQLCipher.framework handle could not be opened.");
+        }
+
+        // 1b. Rebind POSIX unlink across app images
+        struct kk_rebinding unlinkRebinding[] = {
+            { "unlink", (void *)kk_unlink, (void **)&orig_unlink }
+        };
+        kk_rebind_symbols(unlinkRebinding, 1);
+        if (!orig_unlink) {
+            orig_unlink = dlsym(RTLD_DEFAULT, "unlink");
+        }
+        cHooksInstalled = YES;
+    }
+
+    // 2. Protect media files from NSFileManager removal (idempotent swizzle)
     [KKRuntimeHelper swizzleInstanceMethodOnClass:[NSFileManager class]
                                  originalSelector:@selector(removeItemAtPath:error:)
                                  swizzledSelector:@selector(kk_removeItemAtPath:error:)

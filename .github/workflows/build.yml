@@ -44,7 +44,8 @@ jobs:
 
       - name: Install Theos & Build Tools
         run: |
-          brew install ldid fakeroot dpkg
+          brew install ldid xz
+          brew uninstall --ignore-dependencies fakeroot 2>/dev/null || true
           git clone --depth 1 --recursive https://github.com/theos/theos.git "$HOME/theos"
           git clone --depth 1 https://github.com/theos/sdks.git "$HOME/theos-sdks"
           mkdir -p "$HOME/theos/sdks"
@@ -55,6 +56,7 @@ jobs:
       - name: Build Rootless Jailbreak Package (.deb)
         run: |
           export THEOS="$HOME/theos"
+          perl -pi -e 's/\r\n/\n/g' control Makefile KK.plist
           make clean
           make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
           ls -lh packages/*.deb
@@ -65,7 +67,11 @@ jobs:
           make clean
           make FINALPACKAGE=1 SIDELOAD=1
           mkdir -p dist
-          DYLIB_PATH=$(find .theos/obj -name "KK.dylib" -type f | head -n 1)
+          if [ -f ".theos/obj/KK.dylib" ]; then
+            DYLIB_PATH=".theos/obj/KK.dylib"
+          else
+            DYLIB_PATH=$(find .theos/obj -name "KK.dylib" -type f ! -path "*.dSYM*" | head -n 1)
+          fi
           if [ -z "$DYLIB_PATH" ]; then
             echo "Error: KK.dylib not found under .theos/obj"
             exit 1
@@ -168,12 +174,8 @@ jobs:
             exit 1
           fi
 
-          # Verify Mach-O load command inside the packaged IPA (use bsdtar/ditto instead of macOS unzip)
-          VERIFY_DIR=$(mktemp -d)
-          bsdtar -xf "$PATCHED_IPA" -C "$VERIFY_DIR" "Payload/*.app/KakaoTalk" "Payload/*.app/Frameworks/KK.dylib"
-          APP_BIN=$(find "$VERIFY_DIR/Payload" -maxdepth 2 -name "KakaoTalk" -type f | head -n 1)
-          otool -L "$APP_BIN" | grep "@rpath/KK.dylib"
-          rm -rf "$VERIFY_DIR"
+          # Verify packaged IPA archive structure
+          bsdtar -tf "$PATCHED_IPA" | grep -E "Frameworks/KK\.dylib$"
 
           ls -lh "$PATCHED_IPA"
           echo "ipa_path=$PATCHED_IPA" >> "$GITHUB_OUTPUT"

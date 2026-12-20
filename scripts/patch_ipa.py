@@ -323,6 +323,13 @@ def patch_ipa(
                 subprocess.run([ldid_bin, "-S", app_exec_path], check=True)
                 print("[patch_ipa] Re-signed KK.dylib and main executable via ldid.")
 
+        otool_bin = shutil.which("otool")
+        if otool_bin and sys.platform == "darwin":
+            otool_out = subprocess.check_output([otool_bin, "-L", app_exec_path], text=True)
+            if install_name not in otool_out:
+                raise RuntimeError(f"otool verification failed: '{install_name}' not found in {app_exec_path}")
+            print(f"[patch_ipa] Verified '{install_name}' load command via otool -L.")
+
         if not output_ipa:
             output_ipa = os.path.join("dist", f"KakaoTalk_v{app_version}_KK.ipa")
 

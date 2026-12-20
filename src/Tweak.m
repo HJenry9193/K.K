@@ -1,9 +1,18 @@
-#import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
 #import "Core/KKPreferences.h"
 #import "Core/KKRuntimeHelper.h"
 #import "Core/KKMediaCache.h"
 #import "Core/KKHookConfig.h"
 #import "Hooks/KKHooks.h"
+
+static void KKInstallAllHooks(void) {
+    KKInitAntiDeleteHooks();
+    KKInitStealthReadHooks();
+    KKInitAdBlockHooks();
+    KKInitTabCleanerHooks();
+    KKInitPartialCopyHooks();
+    KKInitSettingsInjectionHooks();
+}
 
 __attribute__((constructor))
 static void KKInitializeTweak(void) {
@@ -27,11 +36,15 @@ static void KKInitializeTweak(void) {
               [KKRuntimeHelper isSideloadBuild] ? @"Sideload" : @"Rootless",
               bundleID);
 
-        KKInitAntiDeleteHooks();
-        KKInitStealthReadHooks();
-        KKInitAdBlockHooks();
-        KKInitTabCleanerHooks();
-        KKInitPartialCopyHooks();
-        KKInitSettingsInjectionHooks();
+        KKInstallAllHooks();
+
+        // Idempotent second pass after UIApplication launch in case any Swift/ObjC class
+        // was realized lazily after early dyld constructor execution on jailbreak injectors
+        [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidFinishLaunchingNotification
+                                                          object:nil
+                                                           queue:[NSOperationQueue mainQueue]
+                                                      usingBlock:^(__unused NSNotification *note) {
+            KKInstallAllHooks();
+        }];
     }
 }

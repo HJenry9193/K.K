@@ -109,12 +109,14 @@ static void KKPresentPartialCopyIfEligible(id messageObj) {
     }
 
     gKKLastCopySheetTime = now;
-    dispatch_async(dispatch_get_main_queue(), ^{
+    gKKPresentingPartialCopy = YES;
+    // Slight delay lets KakaoTalk's long-press context menu finish dismissing cleanly before presenting our sheet
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.22 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         UIViewController *presenter = [KKRuntimeHelper topMostViewController];
         if (!presenter || [presenter isKindOfClass:[KKPartialCopyViewController class]]) {
+            gKKPresentingPartialCopy = NO;
             return;
         }
-        gKKPresentingPartialCopy = YES;
         KKPartialCopyViewController *vc = [[KKPartialCopyViewController alloc] init];
         vc.sourceText = copiedText;
         UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
@@ -132,6 +134,10 @@ static void KKPresentPartialCopyIfEligible(id messageObj) {
         [presenter presentViewController:nav animated:YES completion:^{
             gKKPresentingPartialCopy = NO;
         }];
+        // Safety reset in case UIKit drops presentation without invoking completion
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.75 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            gKKPresentingPartialCopy = NO;
+        });
     });
 }
 

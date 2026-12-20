@@ -15,7 +15,15 @@ static NSString *const kKKDebugLogging      = @"com.kk.tweak.debugLogging";
 @property (nonatomic, strong) NSUserDefaults *defaults;
 @end
 
-@implementation KKPreferences
+@implementation KKPreferences {
+    BOOL _antiDeleteMessage;
+    BOOL _antiDeleteMedia;
+    BOOL _stealthRead;
+    BOOL _stealthReadOnReply;
+    BOOL _adBlock;
+    BOOL _partialCopy;
+    BOOL _debugLogging;
+}
 
 + (instancetype)shared {
     static KKPreferences *instance = nil;
@@ -40,8 +48,19 @@ static NSString *const kKKDebugLogging      = @"com.kk.tweak.debugLogging";
             kKKPartialCopy:       @YES,
             kKKDebugLogging:      @NO
         }];
+        [self reloadCachedFlags];
     }
     return self;
+}
+
+- (void)reloadCachedFlags {
+    _antiDeleteMessage  = [_defaults boolForKey:kKKAntiDeleteMessage];
+    _antiDeleteMedia    = [_defaults boolForKey:kKKAntiDeleteMedia];
+    _stealthRead        = [_defaults boolForKey:kKKStealthRead];
+    _stealthReadOnReply = [_defaults boolForKey:kKKStealthReadReply];
+    _adBlock            = [_defaults boolForKey:kKKAdBlock];
+    _partialCopy        = [_defaults boolForKey:kKKPartialCopy];
+    _debugLogging       = [_defaults boolForKey:kKKDebugLogging];
 }
 
 - (void)postChange {
@@ -52,19 +71,21 @@ static NSString *const kKKDebugLogging      = @"com.kk.tweak.debugLogging";
 #pragma mark - Message & Media
 
 - (BOOL)antiDeleteMessage {
-    return [self.defaults boolForKey:kKKAntiDeleteMessage];
+    return _antiDeleteMessage;
 }
 
 - (void)setAntiDeleteMessage:(BOOL)antiDeleteMessage {
+    _antiDeleteMessage = antiDeleteMessage;
     [self.defaults setBool:antiDeleteMessage forKey:kKKAntiDeleteMessage];
     [self postChange];
 }
 
 - (BOOL)antiDeleteMedia {
-    return [self.defaults boolForKey:kKKAntiDeleteMedia];
+    return _antiDeleteMedia;
 }
 
 - (void)setAntiDeleteMedia:(BOOL)antiDeleteMedia {
+    _antiDeleteMedia = antiDeleteMedia;
     [self.defaults setBool:antiDeleteMedia forKey:kKKAntiDeleteMedia];
     [self postChange];
 }
@@ -72,19 +93,21 @@ static NSString *const kKKDebugLogging      = @"com.kk.tweak.debugLogging";
 #pragma mark - Privacy
 
 - (BOOL)stealthRead {
-    return [self.defaults boolForKey:kKKStealthRead];
+    return _stealthRead;
 }
 
 - (void)setStealthRead:(BOOL)stealthRead {
+    _stealthRead = stealthRead;
     [self.defaults setBool:stealthRead forKey:kKKStealthRead];
     [self postChange];
 }
 
 - (BOOL)stealthReadOnReply {
-    return [self.defaults boolForKey:kKKStealthReadReply];
+    return _stealthReadOnReply;
 }
 
 - (void)setStealthReadOnReply:(BOOL)stealthReadOnReply {
+    _stealthReadOnReply = stealthReadOnReply;
     [self.defaults setBool:stealthReadOnReply forKey:kKKStealthReadReply];
     [self postChange];
 }
@@ -92,10 +115,11 @@ static NSString *const kKKDebugLogging      = @"com.kk.tweak.debugLogging";
 #pragma mark - UI & Ads
 
 - (BOOL)adBlock {
-    return [self.defaults boolForKey:kKKAdBlock];
+    return _adBlock;
 }
 
 - (void)setAdBlock:(BOOL)adBlock {
+    _adBlock = adBlock;
     [self.defaults setBool:adBlock forKey:kKKAdBlock];
     [self postChange];
 }
@@ -129,10 +153,11 @@ static NSString *const kKKDebugLogging      = @"com.kk.tweak.debugLogging";
 #pragma mark - Convenience
 
 - (BOOL)partialCopy {
-    return [self.defaults boolForKey:kKKPartialCopy];
+    return _partialCopy;
 }
 
 - (void)setPartialCopy:(BOOL)partialCopy {
+    _partialCopy = partialCopy;
     [self.defaults setBool:partialCopy forKey:kKKPartialCopy];
     [self postChange];
 }
@@ -140,10 +165,11 @@ static NSString *const kKKDebugLogging      = @"com.kk.tweak.debugLogging";
 #pragma mark - Debug
 
 - (BOOL)debugLogging {
-    return [self.defaults boolForKey:kKKDebugLogging];
+    return _debugLogging;
 }
 
 - (void)setDebugLogging:(BOOL)debugLogging {
+    _debugLogging = debugLogging;
     [self.defaults setBool:debugLogging forKey:kKKDebugLogging];
     [self postChange];
 }
@@ -158,6 +184,7 @@ static NSString *const kKKDebugLogging      = @"com.kk.tweak.debugLogging";
     for (NSString *key in keys) {
         [self.defaults removeObjectForKey:key];
     }
+    [self reloadCachedFlags];
     [self postChange];
 }
 
