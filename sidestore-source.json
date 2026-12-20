@@ -1,0 +1,43 @@
+{
+  "name": "K.K Source",
+  "identifier": "com.hjenry9193.k.k.source",
+  "subtitle": "iOS 카카오톡 트윅 K.K 자동 빌드 소스",
+  "description": "GitHub Actions에서 자동 빌드되는 K.K 패치 카카오톡 SideStore / AltStore 소스입니다.",
+  "sourceURL": "https://raw.githubusercontent.com/HJenry9193/K.K/sidestore/sidestore-source.json",
+  "iconURL": "https://raw.githubusercontent.com/HJenry9193/K.K/sidestore/icon.png",
+  "tintColor": "F7E600",
+  "userinfo": {},
+  "apps": [
+    {
+      "name": "KakaoTalk (K.K)",
+      "bundleIdentifier": "com.iwilab.KakaoTalk",
+      "appID": "com.iwilab.KakaoTalk",
+      "developerName": "HJenry9193",
+      "subtitle": "삭제 메시지 보존 · 몰래 읽기 · 광고 제거 · 탭 숨기기",
+      "version": "26.11.1",
+      "absoluteVersion": "26.11.1",
+      "versionDate": "2026-12-20T10:32:07Z",
+      "versionDescription": "KakaoTalk v26.11.1 + K.K Tweak v0.1.2 (commit 65dd2f2)\n- 삭제된 메시지·사진·영상 보존 및 [삭제됨] 배지 표시\n- 몰래 읽기 및 답장 시 읽음 처리\n- 채팅 목록·비즈보드·배너 광고 제거\n- 하단 불필요한 탭 숨기기\n- 말풍선 텍스트 부분 복사",
+      "downloadURL": "https://github.com/HJenry9193/K.K/releases/download/latest/KakaoTalk_v26.11.1_KK.ipa",
+      "localizedDescription": "iOS용 카카오톡 올인원 트윅 K.K가 주입된 카카오톡입니다.\n\n주요 기능:\n• 삭제된 메시지·사진·동영상 로컬 보존 및 [삭제됨] 배지\n• 몰래 읽기 (채팅방 진입 시 숫자 1 유지, 답장 시 읽음 전송 옵션)\n• 광고 제거 (채팅방 목록, 비즈보드, AdFit 배너 숨김)\n• 하단 탭 정리 (오픈채팅/지금, 쇼핑, 숏폼/뷰, 카나나 AI, 통화 탭 선택 숨김)\n• 말풍선 부분 복사 시트\n\n설치 후 카카오톡 [더보기 → 우측 상단 설정(톱니바퀴) → 최하단 K.K 설정]에서 모든 기능을 켜고 끌 수 있습니다.",
+      "iconURL": "https://raw.githubusercontent.com/HJenry9193/K.K/sidestore/icon.png",
+      "tintColor": "F7E600",
+      "size": 287977629,
+      "screenshotURLs": [],
+      "beta": false,
+      "versions": [
+        {
+          "version": "26.11.1",
+          "buildVersion": "2026.12.17.1",
+          "date": "2026-12-20T10:32:07Z",
+          "localizedDescription": "KakaoTalk v26.11.1 + K.K Tweak v0.1.2 (commit 65dd2f2)\n- 삭제된 메시지·사진·영상 보존 및 [삭제됨] 배지 표시\n- 몰래 읽기 및 답장 시 읽음 처리\n- 채팅 목록·비즈보드·배너 광고 제거\n- 하단 불필요한 탭 숨기기\n- 말풍선 텍스트 부분 복사",
+          "downloadURL": "https://github.com/HJenry9193/K.K/releases/download/latest/KakaoTalk_v26.11.1_KK.ipa",
+          "size": 287977629,
+          "minOSVersion": "18.0",
+          "absoluteVersion": "26.11.1"
+        }
+      ]
+    }
+  ],
+  "news": []
+}
