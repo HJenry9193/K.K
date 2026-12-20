@@ -180,13 +180,15 @@ jobs:
           ls -lh "$PATCHED_IPA"
           echo "ipa_path=$PATCHED_IPA" >> "$GITHUB_OUTPUT"
 
-      - name: Publish Build to GitHub Releases (Quota-Free Storage)
+      - name: Publish Release & Generate SideStore Source JSON
         id: publish_release
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           SHORT_SHA=$(printf "%.7s" "$GITHUB_SHA")
+          TWEAK_VER=$(grep -i '^Version:' control | awk '{print $2}' | tr -d '\r' || echo "0.1.0")
+
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             REL_TAG="${GITHUB_REF#refs/tags/}"
             REL_TITLE="K.K $REL_TAG"
@@ -203,15 +205,48 @@ jobs:
           fi
 
           ASSETS=(packages/*.deb dist/KK.dylib)
-          if compgen -G "dist/*_KK.ipa" > /dev/null; then
-            ASSETS+=(dist/*_KK.ipa)
+          PATCHED_IPA=$(find dist -maxdepth 1 -type f -name "*_KK.ipa" | head -n 1 || true)
+          RAW_SOURCE_URL=""
+          REL_SOURCE_URL=""
+
+          if [ -n "$PATCHED_IPA" ] && [ -f "$PATCHED_IPA" ]; then
+            # Fetch previous sidestore-source.json (if any) so tagged release history is preserved
+            rm -f /tmp/prev_sidestore_source.json
+            if git fetch -q origin sidestore:refs/remotes/origin/sidestore 2>/dev/null; then
+              git show origin/sidestore:sidestore-source.json > /tmp/prev_sidestore_source.json 2>/dev/null || true
+            fi
+
+            python3 scripts/generate_sidestore_source.py \
+              --ipa "$PATCHED_IPA" \
+              --repo "$GITHUB_REPOSITORY" \
+              --tag "$REL_TAG" \
+              --output dist/sidestore-source.json \
+              --icon-out dist/icon.png \
+              --existing /tmp/prev_sidestore_source.json \
+              --tweak-version "$TWEAK_VER" \
+              --sha "$GITHUB_SHA" \
+              --source-branch sidestore
+
+            cp dist/sidestore-source.json dist/apps.json
+            ASSETS+=("$PATCHED_IPA" dist/sidestore-source.json dist/apps.json)
+            if [ -f "dist/icon.png" ]; then
+              ASSETS+=(dist/icon.png)
+            fi
+
+            RAW_SOURCE_URL="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/sidestore/sidestore-source.json"
+            REL_SOURCE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${REL_TAG}/sidestore-source.json"
           fi
 
           if [ "$REL_TAG" = "latest" ] && gh release view "latest" >/dev/null 2>&1; then
             gh release delete "latest" --yes --cleanup-tag || true
           fi
 
-          REL_NOTES="Automated build from commit ${GITHUB_SHA}."
+          if [ -n "$RAW_SOURCE_URL" ]; then
+            REL_NOTES=$(printf "Automated build from commit \`%s\`.\n\n### SideStore / AltStore Source URL\n\`\`\`\n%s\n\`\`\`\n- One-Tap Add: \`sidestore://source?url=%s\`\n- Release JSON: \`%s\`" "$SHORT_SHA" "$RAW_SOURCE_URL" "$RAW_SOURCE_URL" "$REL_SOURCE_URL")
+          else
+            REL_NOTES="Automated tweak build from commit ${SHORT_SHA}."
+          fi
+
           if gh release view "$REL_TAG" >/dev/null 2>&1; then
             gh release upload "$REL_TAG" "${ASSETS[@]}" --clobber
           else
@@ -222,25 +257,61 @@ jobs:
               ${PRERELEASE_ARGS[@]+"${PRERELEASE_ARGS[@]}"}
           fi
 
+          # Publish sidestore-source.json, apps.json, and icon.png to orphan 'sidestore' branch
+          if [ -f "dist/sidestore-source.json" ]; then
+            SRC_TMP=$(mktemp -d)
+            cp dist/sidestore-source.json "$SRC_TMP/sidestore-source.json"
+            cp dist/apps.json "$SRC_TMP/apps.json"
+            if [ -f "dist/icon.png" ]; then
+              cp dist/icon.png "$SRC_TMP/icon.png"
+            fi
+            REMOTE_URL="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+            (
+              cd "$SRC_TMP"
+              git init -q
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git checkout -q --orphan sidestore
+              git add .
+              git commit -q -m "Update SideStore source (${SHORT_SHA})"
+              git push -q -f "$REMOTE_URL" sidestore
+            )
+            rm -rf "$SRC_TMP"
+            echo "Published SideStore source branch -> $RAW_SOURCE_URL"
+          fi
+
           REL_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${REL_TAG}"
-          echo "Published build assets to: $REL_URL"
+          echo "Published release assets -> $REL_URL"
           echo "tag=$REL_TAG" >> "$GITHUB_OUTPUT"
           echo "url=$REL_URL" >> "$GITHUB_OUTPUT"
+          echo "source_url=$RAW_SOURCE_URL" >> "$GITHUB_OUTPUT"
+          echo "release_source_url=$REL_SOURCE_URL" >> "$GITHUB_OUTPUT"
 
       - name: Write Build Summary
         run: |
           {
             echo "## K.K Build Results"
             if [ -n "${{ steps.publish_release.outputs.url }}" ]; then
-              echo "- **다운로드 페이지 (GitHub Releases — 용량 제한 없음)**: [${{ steps.publish_release.outputs.tag }}](${{ steps.publish_release.outputs.url }})"
+              echo "- **GitHub Release 다운로드**: [${{ steps.publish_release.outputs.tag }}](${{ steps.publish_release.outputs.url }})"
             fi
             echo "- **Rootless Jailbreak (\`.deb\`)**: \`packages/*.deb\`"
             echo "- **Standalone Dylib (\`KK.dylib\`)**: \`dist/KK.dylib\`"
             if [ "${{ steps.base_ipa.outputs.found }}" = "true" ]; then
               echo "- **Patched IPA**: \`${{ steps.build_ipa.outputs.ipa_path }}\`"
+              if [ -n "${{ steps.publish_release.outputs.source_url }}" ]; then
+                echo ""
+                echo "### SideStore / AltStore Source"
+                echo "- **Source URL (SideStore → Sources → \`+\`에 붙여넣기)**:"
+                echo "  \`\`\`"
+                echo "  ${{ steps.publish_release.outputs.source_url }}"
+                echo "  \`\`\`"
+                echo "- **Direct URL Scheme**: \`sidestore://source?url=${{ steps.publish_release.outputs.source_url }}\`"
+                echo "- **Release JSON URL**: \`${{ steps.publish_release.outputs.release_source_url }}\`"
+                echo "> 참고: 아이폰 SideStore 앱에서 위 URL로 바로 소스를 불러오려면 GitHub 저장소가 **Public** 상태여야 합니다(Private 저장소는 토큰 없는 외부 접근 시 404를 반환합니다)."
+              fi
             else
               echo ""
               echo "> [!IMPORTANT]"
-              echo "> **원본 복호화 IPA 미등록 안내**: 저장소의 **Releases** 탭에서 태그 이름을 \`base-ipa\`로 하여 \`KakaoTalk_v26.11.1.ipa\`를 1회 업로드(Draft 또는 Pre-release 가능)해 두거나, Actions 수동 실행 시 \`ipa_url\`을 입력하면 매 빌드마다 패치된 \`KakaoTalk_v26.11.1_KK.ipa\`가 Release에 함께 자동 업로드됩니다."
+              echo "> **원본 복호화 IPA 미등록 안내**: 저장소의 **Releases** 탭에서 태그 이름을 \`base-ipa\`로 하여 \`KakaoTalk_v26.11.1.ipa\`를 1회 업로드(Draft 또는 Pre-release 가능)해 두거나, Actions 수동 실행 시 \`ipa_url\`을 입력하면 매 빌드마다 패치된 IPA와 \`sidestore-source.json\`이 자동 생성·배포됩니다."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
