@@ -1,11 +1,36 @@
-name: Build K.K (iOS Tweak & Sideload Dylib)
+name: Build K.K (Tweak + Patched KakaoTalk IPA)
 
 on:
   push:
     branches: [ main, master ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      ipa_url:
+        description: '(선택) 복호화된 원본 IPA 다운로드 URL (비워두면 base-ipa 릴리스 또는 .ipa/ 폴더 자동 사용)'
+        required: false
+        default: ''
+        type: string
+      remove_extensions:
+        description: '무료 애플 계정 사이드로드용 확장(PlugIns/Watch) 제거'
+        required: false
+        default: false
+        type: boolean
+      custom_app_name:
+        description: '(선택) 커스텀 앱 이름 (예: KakaoTalk K.K)'
+        required: false
+        default: ''
+        type: string
+      custom_bundle_id:
+        description: '(선택) 커스텀 번들 ID (순정 카톡과 동시 설치 시 예: com.iwilab.KakaoTalk.kk)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -14,16 +39,17 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          lfs: true
 
-      - name: Install Theos & Dependencies
+      - name: Install Theos & Build Tools
         run: |
           brew install ldid fakeroot dpkg
-          git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
-          curl -LO https://github.com/theos/sdks/archive/refs/heads/master.zip
-          unzip -q master.zip
+          git clone --depth 1 --recursive https://github.com/theos/theos.git "$HOME/theos"
+          git clone --depth 1 https://github.com/theos/sdks.git "$HOME/theos-sdks"
           mkdir -p "$HOME/theos/sdks"
-          mv sdks-master/*.sdk "$HOME/theos/sdks/"
-          rm -rf master.zip sdks-master
+          mv "$HOME/theos-sdks"/*.sdk "$HOME/theos/sdks/"
+          rm -rf "$HOME/theos-sdks"
 
       - name: Build Rootless Jailbreak Package (.deb)
         env:
@@ -31,7 +57,7 @@ jobs:
         run: |
           make clean
           make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
-          ls -la packages/
+          ls -lh packages/*.deb
 
       - name: Build Standalone Sideload Dylib (KK.dylib)
         env:
@@ -55,6 +81,104 @@ jobs:
             exit 1
           fi
 
+      - name: Resolve Base Decrypted KakaoTalk IPA
+        id: base_ipa
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_IPA_URL: ${{ inputs.ipa_url }}
+          SECRET_IPA_URL: ${{ secrets.BASE_IPA_URL }}
+          VAR_IPA_URL: ${{ vars.BASE_IPA_URL }}
+        run: |
+          mkdir -p .ipa
+          IPA_URL="${INPUT_IPA_URL:-${SECRET_IPA_URL:-$VAR_IPA_URL}}"
+
+          # 1) Direct URL (workflow_dispatch input, Secret, or Variable)
+          if [ -n "$IPA_URL" ]; then
+            echo "Downloading base IPA from URL..."
+            curl -fL --retry 3 -o .ipa/base_KakaoTalk.ipa "$IPA_URL"
+          fi
+
+          # 2) Check local .ipa/*.ipa (e.g. Git LFS)
+          FOUND_IPA=$(find .ipa -maxdepth 1 -type f -name "*.ipa" ! -name "*_KK.ipa" | head -n 1 || true)
+
+          # 3) GitHub Release / Draft Release tagged 'base-ipa' in this repository (supports up to 2 GB free)
+          if [ -z "$FOUND_IPA" ]; then
+            echo "Checking GitHub Releases ('base-ipa') for decrypted base IPA..."
+            ASSET_INFO=$(gh api "repos/${GITHUB_REPOSITORY}/releases" 2>/dev/null | python3 -c '
+          import json, sys
+          releases = json.load(sys.stdin)
+          for rel in releases:
+              if rel.get("tag_name") == "base-ipa" or rel.get("name") == "base-ipa":
+                  for asset in rel.get("assets", []):
+                      name = asset.get("name", "")
+                      if name.endswith(".ipa") and not name.endswith("_KK.ipa"):
+                          print(asset["url"] + "\t" + name)
+                          sys.exit(0)
+          ' || true)
+            if [ -n "$ASSET_INFO" ]; then
+              ASSET_URL=$(printf "%s" "$ASSET_INFO" | cut -f1)
+              ASSET_NAME=$(printf "%s" "$ASSET_INFO" | cut -f2)
+              echo "Downloading '$ASSET_NAME' from 'base-ipa' release..."
+              curl -fL --retry 3 \
+                -H "Authorization: Bearer $GH_TOKEN" \
+                -H "Accept: application/octet-stream" \
+                -o ".ipa/$ASSET_NAME" \
+                "$ASSET_URL"
+              FOUND_IPA=".ipa/$ASSET_NAME"
+            fi
+          fi
+
+          if [ -n "$FOUND_IPA" ] && [ -s "$FOUND_IPA" ]; then
+            echo "Found base IPA: $FOUND_IPA"
+            ls -lh "$FOUND_IPA"
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            echo "path=$FOUND_IPA" >> "$GITHUB_OUTPUT"
+          else
+            echo "Warning: No decrypted base IPA found yet. Tweak artifacts (.deb & KK.dylib) built successfully; skipping IPA packaging."
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Inject KK.dylib & Build Patched IPA
+        id: build_ipa
+        if: steps.base_ipa.outputs.found == 'true'
+        env:
+          BASE_IPA: ${{ steps.base_ipa.outputs.path }}
+          REMOVE_EXT: ${{ inputs.remove_extensions }}
+          CUSTOM_NAME: ${{ inputs.custom_app_name }}
+          CUSTOM_BID: ${{ inputs.custom_bundle_id }}
+        run: |
+          EXTRA_ARGS=()
+          if [ "$REMOVE_EXT" = "true" ]; then
+            EXTRA_ARGS+=(--remove-extensions)
+          fi
+          if [ -n "$CUSTOM_NAME" ]; then
+            EXTRA_ARGS+=(--app-name "$CUSTOM_NAME")
+          fi
+          if [ -n "$CUSTOM_BID" ]; then
+            EXTRA_ARGS+=(--bundle-id "$CUSTOM_BID")
+          fi
+
+          python3 scripts/patch_ipa.py \
+            --ipa "$BASE_IPA" \
+            --dylib dist/KK.dylib \
+            ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
+
+          PATCHED_IPA=$(find dist -maxdepth 1 -type f -name "*_KK.ipa" | head -n 1)
+          if [ -z "$PATCHED_IPA" ]; then
+            echo "Error: Patched IPA was not produced in dist/"
+            exit 1
+          fi
+
+          # Verify Mach-O load command inside the packaged IPA (use bsdtar/ditto instead of macOS unzip)
+          VERIFY_DIR=$(mktemp -d)
+          bsdtar -xf "$PATCHED_IPA" -C "$VERIFY_DIR" "Payload/*.app/KakaoTalk" "Payload/*.app/Frameworks/KK.dylib"
+          APP_BIN=$(find "$VERIFY_DIR/Payload" -maxdepth 2 -name "KakaoTalk" -type f | head -n 1)
+          otool -L "$APP_BIN" | grep "@rpath/KK.dylib"
+          rm -rf "$VERIFY_DIR"
+
+          ls -lh "$PATCHED_IPA"
+          echo "ipa_path=$PATCHED_IPA" >> "$GITHUB_OUTPUT"
+
       - name: Upload Rootless .deb Artifact
         uses: actions/upload-artifact@v4
         with:
@@ -66,3 +190,41 @@ jobs:
         with:
           name: KK-sideload-dylib
           path: dist/KK.dylib
+
+      - name: Upload Patched KakaoTalk K.K IPA Artifact
+        if: steps.base_ipa.outputs.found == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: KakaoTalk-KK-Patched-IPA
+          path: dist/*_KK.ipa
+
+      - name: Publish GitHub Release (on v* tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG_NAME="${GITHUB_REF#refs/tags/}"
+          ASSETS=(packages/*.deb dist/KK.dylib)
+          if compgen -G "dist/*_KK.ipa" > /dev/null; then
+            ASSETS+=(dist/*_KK.ipa)
+          fi
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" "${ASSETS[@]}" --clobber
+          else
+            gh release create "$TAG_NAME" "${ASSETS[@]}" --title "K.K $TAG_NAME" --generate-notes
+          fi
+
+      - name: Write Build Summary
+        run: |
+          {
+            echo "## K.K Build Results"
+            echo "- **Rootless Jailbreak (`.deb`)**: \`KK-rootless-deb\`"
+            echo "- **Standalone Dylib (\`KK.dylib\`)**: \`KK-sideload-dylib\`"
+            if [ "${{ steps.base_ipa.outputs.found }}" = "true" ]; then
+              echo "- **Patched IPA**: \`KakaoTalk-KK-Patched-IPA\` (\`${{ steps.build_ipa.outputs.ipa_path }}\`)"
+            else
+              echo ""
+              echo "> [!IMPORTANT]"
+              echo "> **원본 복호화 IPA 미등록 안내**: Git은 100MB 초과 파일 커밋을 차단하므로, 저장소의 **Releases** 탭에서 태그 이름을 \`base-ipa\`로 하여 \`KakaoTalk_v26.11.1.ipa\`를 1회 업로드(Pre-release 권장)해 두거나, Actions 수동 실행 시 \`ipa_url\`을 입력하면 매 빌드마다 패치된 \`KakaoTalk_v26.11.1_KK.ipa\`가 자동 생성됩니다."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
