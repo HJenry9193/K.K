@@ -51,7 +51,8 @@ static BOOL gKKSuppressedSceneBackground = NO;
 
 static AVAudioPlayer *gKKSilentPlayer = nil;
 static dispatch_source_t gKKWatchdogTimer = nil;
-static UIBackgroundTaskIdentifier gKKBGTask = UIBackgroundTaskInvalid;
+static UIBackgroundTaskIdentifier gKKBGTask = 0;
+static BOOL gKKHasBGTask = NO;
 
 // Per-chat last known `lastMessageID` + bounded set of already-notified `serverLogID`s
 static NSMutableDictionary<NSNumber *, NSNumber *> *gKKKnownLogIDByChat = nil;
@@ -115,10 +116,13 @@ static NSData *KKCreateSilentWAVData(void) {
 }
 
 static void KKEndTransitionBackgroundTask(void) {
-    if (gKKBGTask != UIBackgroundTaskInvalid) {
+    if (gKKHasBGTask) {
         UIBackgroundTaskIdentifier task = gKKBGTask;
+        gKKHasBGTask = NO;
         gKKBGTask = UIBackgroundTaskInvalid;
-        [[UIApplication sharedApplication] endBackgroundTask:task];
+        if (task != UIBackgroundTaskInvalid) {
+            [[UIApplication sharedApplication] endBackgroundTask:task];
+        }
     }
 }
 
@@ -159,12 +163,16 @@ static void KKStartBackgroundKeepAlive(void) {
         return;
     }
 
-    if (gKKBGTask == UIBackgroundTaskInvalid) {
-        gKKBGTask = [[UIApplication sharedApplication] beginBackgroundTaskWithName:@"com.kk.loco.keepalive"
-                                                                 expirationHandler:^{
+    if (!gKKHasBGTask) {
+        UIBackgroundTaskIdentifier task = [[UIApplication sharedApplication] beginBackgroundTaskWithName:@"com.kk.loco.keepalive"
+                                                                                       expirationHandler:^{
             KKEnsureSilentAudioPlaying();
             KKEndTransitionBackgroundTask();
         }];
+        if (task != UIBackgroundTaskInvalid) {
+            gKKBGTask = task;
+            gKKHasBGTask = YES;
+        }
     }
 
     KKEnsureSilentAudioPlaying();
