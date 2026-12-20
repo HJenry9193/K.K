@@ -180,52 +180,67 @@ jobs:
           ls -lh "$PATCHED_IPA"
           echo "ipa_path=$PATCHED_IPA" >> "$GITHUB_OUTPUT"
 
-      - name: Upload Rootless .deb Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: KK-rootless-deb
-          path: packages/*.deb
-
-      - name: Upload Sideload KK.dylib Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: KK-sideload-dylib
-          path: dist/KK.dylib
-
-      - name: Upload Patched KakaoTalk K.K IPA Artifact
-        if: steps.base_ipa.outputs.found == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: KakaoTalk-KK-Patched-IPA
-          path: dist/*_KK.ipa
-
-      - name: Publish GitHub Release (on v* tags)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish Build to GitHub Releases (Quota-Free Storage)
+        id: publish_release
+        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG_NAME="${GITHUB_REF#refs/tags/}"
+          SHORT_SHA=$(printf "%.7s" "$GITHUB_SHA")
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            REL_TAG="${GITHUB_REF#refs/tags/}"
+            REL_TITLE="K.K $REL_TAG"
+            PRERELEASE_ARGS=()
+          else
+            REL_TAG="latest"
+            REL_TITLE="K.K Latest Build ($SHORT_SHA)"
+            PRERELEASE_ARGS=(--prerelease)
+          fi
+
+          if [ "$REL_TAG" = "base-ipa" ]; then
+            echo "Error: Refusing to overwrite base-ipa release."
+            exit 1
+          fi
+
           ASSETS=(packages/*.deb dist/KK.dylib)
           if compgen -G "dist/*_KK.ipa" > /dev/null; then
             ASSETS+=(dist/*_KK.ipa)
           fi
-          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            gh release upload "$TAG_NAME" "${ASSETS[@]}" --clobber
-          else
-            gh release create "$TAG_NAME" "${ASSETS[@]}" --title "K.K $TAG_NAME" --generate-notes
+
+          if [ "$REL_TAG" = "latest" ] && gh release view "latest" >/dev/null 2>&1; then
+            gh release delete "latest" --yes --cleanup-tag || true
           fi
+
+          REL_NOTES="Automated build from commit ${GITHUB_SHA}."
+          if gh release view "$REL_TAG" >/dev/null 2>&1; then
+            gh release upload "$REL_TAG" "${ASSETS[@]}" --clobber
+          else
+            gh release create "$REL_TAG" "${ASSETS[@]}" \
+              --target "$GITHUB_SHA" \
+              --title "$REL_TITLE" \
+              --notes "$REL_NOTES" \
+              ${PRERELEASE_ARGS[@]+"${PRERELEASE_ARGS[@]}"}
+          fi
+
+          REL_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${REL_TAG}"
+          echo "Published build assets to: $REL_URL"
+          echo "tag=$REL_TAG" >> "$GITHUB_OUTPUT"
+          echo "url=$REL_URL" >> "$GITHUB_OUTPUT"
 
       - name: Write Build Summary
         run: |
           {
             echo "## K.K Build Results"
-            echo "- **Rootless Jailbreak (\`.deb\`)**: \`KK-rootless-deb\`"
-            echo "- **Standalone Dylib (\`KK.dylib\`)**: \`KK-sideload-dylib\`"
+            if [ -n "${{ steps.publish_release.outputs.url }}" ]; then
+              echo "- **다운로드 페이지 (GitHub Releases — 용량 제한 없음)**: [${{ steps.publish_release.outputs.tag }}](${{ steps.publish_release.outputs.url }})"
+            fi
+            echo "- **Rootless Jailbreak (\`.deb\`)**: \`packages/*.deb\`"
+            echo "- **Standalone Dylib (\`KK.dylib\`)**: \`dist/KK.dylib\`"
             if [ "${{ steps.base_ipa.outputs.found }}" = "true" ]; then
-              echo "- **Patched IPA**: \`KakaoTalk-KK-Patched-IPA\` (\`${{ steps.build_ipa.outputs.ipa_path }}\`)"
+              echo "- **Patched IPA**: \`${{ steps.build_ipa.outputs.ipa_path }}\`"
             else
               echo ""
               echo "> [!IMPORTANT]"
-              echo "> **원본 복호화 IPA 미등록 안내**: Git은 100MB 초과 파일 커밋을 차단하므로, 저장소의 **Releases** 탭에서 태그 이름을 \`base-ipa\`로 하여 \`KakaoTalk_v26.11.1.ipa\`를 1회 업로드(Pre-release 권장)해 두거나, Actions 수동 실행 시 \`ipa_url\`을 입력하면 매 빌드마다 패치된 \`KakaoTalk_v26.11.1_KK.ipa\`가 자동 생성됩니다."
+              echo "> **원본 복호화 IPA 미등록 안내**: 저장소의 **Releases** 탭에서 태그 이름을 \`base-ipa\`로 하여 \`KakaoTalk_v26.11.1.ipa\`를 1회 업로드(Draft 또는 Pre-release 가능)해 두거나, Actions 수동 실행 시 \`ipa_url\`을 입력하면 매 빌드마다 패치된 \`KakaoTalk_v26.11.1_KK.ipa\`가 Release에 함께 자동 업로드됩니다."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
