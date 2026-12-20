@@ -1,0 +1,68 @@
+name: Build K.K (iOS Tweak & Sideload Dylib)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Theos & Dependencies
+        run: |
+          brew install ldid fakeroot dpkg
+          git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
+          curl -LO https://github.com/theos/sdks/archive/refs/heads/master.zip
+          unzip -q master.zip
+          mkdir -p "$HOME/theos/sdks"
+          mv sdks-master/*.sdk "$HOME/theos/sdks/"
+          rm -rf master.zip sdks-master
+
+      - name: Build Rootless Jailbreak Package (.deb)
+        env:
+          THEOS: ${{ runner.home }}/theos
+        run: |
+          make clean
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
+          ls -la packages/
+
+      - name: Build Standalone Sideload Dylib (KK.dylib)
+        env:
+          THEOS: ${{ runner.home }}/theos
+        run: |
+          make clean
+          make FINALPACKAGE=1 SIDELOAD=1
+          mkdir -p dist
+          DYLIB_PATH=$(find .theos/obj -name "KK.dylib" -type f | head -n 1)
+          if [ -z "$DYLIB_PATH" ]; then
+            echo "Error: KK.dylib not found under .theos/obj"
+            exit 1
+          fi
+          cp "$DYLIB_PATH" dist/KK.dylib
+          install_name_tool -id "@rpath/KK.dylib" dist/KK.dylib
+          ldid -S dist/KK.dylib
+          file dist/KK.dylib
+          otool -L dist/KK.dylib
+          if otool -L dist/KK.dylib | grep -E "CydiaSubstrate|libsqlite3"; then
+            echo "Error: Unexpected external runtime dependency linked into KK.dylib!"
+            exit 1
+          fi
+
+      - name: Upload Rootless .deb Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KK-rootless-deb
+          path: packages/*.deb
+
+      - name: Upload Sideload KK.dylib Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KK-sideload-dylib
+          path: dist/KK.dylib
