@@ -444,7 +444,7 @@ static void KKRecordAdSectionOnCollectionView(UICollectionView *cv, NSIndexPath 
 @implementation KKAdBlockHooks
 
 // UICollectionViewCompositionalLayout -initWithSectionProvider:
-- (instancetype)kk_initWithSectionProvider:(UICollectionViewCompositionalLayoutSectionProvider)sectionProvider {
+- (id)kk_initWithSectionProvider:(UICollectionViewCompositionalLayoutSectionProvider)sectionProvider {
     if (!sectionProvider || tKKWrappingCompositionalLayout) {
         return [self kk_initWithSectionProvider:sectionProvider];
     }
@@ -457,15 +457,17 @@ static void KKRecordAdSectionOnCollectionView(UICollectionView *cv, NSIndexPath 
         return origSection;
     };
     tKKWrappingCompositionalLayout = YES;
-    UICollectionViewCompositionalLayout *initialized = (UICollectionViewCompositionalLayout *)[self kk_initWithSectionProvider:wrapped];
+    id initialized = [self kk_initWithSectionProvider:wrapped];
     tKKWrappingCompositionalLayout = NO;
-    box.layout = initialized;
+    if ([initialized isKindOfClass:[UICollectionViewCompositionalLayout class]]) {
+        box.layout = (UICollectionViewCompositionalLayout *)initialized;
+    }
     return initialized;
 }
 
 // UICollectionViewCompositionalLayout -initWithSectionProvider:configuration:
-- (instancetype)kk_initWithSectionProvider:(UICollectionViewCompositionalLayoutSectionProvider)sectionProvider
-                             configuration:(UICollectionViewCompositionalLayoutConfiguration *)configuration {
+- (id)kk_initWithSectionProvider:(UICollectionViewCompositionalLayoutSectionProvider)sectionProvider
+                   configuration:(UICollectionViewCompositionalLayoutConfiguration *)configuration {
     if (!sectionProvider || tKKWrappingCompositionalLayout) {
         return [self kk_initWithSectionProvider:sectionProvider configuration:configuration];
     }
@@ -478,9 +480,11 @@ static void KKRecordAdSectionOnCollectionView(UICollectionView *cv, NSIndexPath 
         return origSection;
     };
     tKKWrappingCompositionalLayout = YES;
-    UICollectionViewCompositionalLayout *initialized = (UICollectionViewCompositionalLayout *)[self kk_initWithSectionProvider:wrapped configuration:configuration];
+    id initialized = [self kk_initWithSectionProvider:wrapped configuration:configuration];
     tKKWrappingCompositionalLayout = NO;
-    box.layout = initialized;
+    if ([initialized isKindOfClass:[UICollectionViewCompositionalLayout class]]) {
+        box.layout = (UICollectionViewCompositionalLayout *)initialized;
+    }
     return initialized;
 }
 
