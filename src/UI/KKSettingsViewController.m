@@ -39,7 +39,7 @@ typedef NS_ENUM(NSInteger, KKSettingsSection) {
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     switch (section) {
-        case KKSettingsSectionAntiDelete:  return 2;
+        case KKSettingsSectionAntiDelete:  return 3;
         case KKSettingsSectionPrivacy:     return 2;
         case KKSettingsSectionUIAds:       return 2;
         case KKSettingsSectionConvenience: return 1;
@@ -62,7 +62,7 @@ typedef NS_ENUM(NSInteger, KKSettingsSection) {
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     switch (section) {
         case KKSettingsSectionAntiDelete:
-            return @"상대방이 삭제한 메시지, 사진, 동영상을 로컬에 보존하고 [삭제됨] 배지를 표시합니다.";
+            return @"상대방이 삭제한 메시지·사진·동영상을 보존하고 삭제됨 배지를 표시합니다. 앱을 앱 전환기에서 위로 밀어 강제 종료하지 않고 백그라운드에 두면 화면이 꺼져 있을 때도 실시간 알림과 삭제 메시지 보존이 작동합니다.";
         case KKSettingsSectionPrivacy:
             return @"몰래 읽기를 켜면 채팅방에 들어가도 상대방 화면의 숫자 1이 사라지지 않습니다.";
         case KKSettingsSectionStorageInfo:
@@ -100,14 +100,19 @@ typedef NS_ENUM(NSInteger, KKSettingsSection) {
         case KKSettingsSectionAntiDelete:
             if (indexPath.row == 0) {
                 return [self switchCellWithTitle:@"삭제된 메시지 보기"
-                                        subtitle:@"삭제된 텍스트 유지 및 [삭제됨] 표시"
+                                        subtitle:@"삭제된 텍스트 유지 및 삭제됨 배지 표시"
                                             isOn:prefs.antiDeleteMessage
                                              tag:100];
-            } else {
+            } else if (indexPath.row == 1) {
                 return [self switchCellWithTitle:@"삭제된 사진·영상 보존"
                                         subtitle:@"수신 미디어 자동 백업"
                                             isOn:prefs.antiDeleteMedia
                                              tag:101];
+            } else {
+                return [self switchCellWithTitle:@"백그라운드 실시간 알림 & 삭제 보존"
+                                        subtitle:@"앱을 닫아도 알림 수신 및 삭제 메시지 보존"
+                                            isOn:prefs.backgroundKeepAlive
+                                             tag:102];
             }
 
         case KKSettingsSectionPrivacy:
@@ -171,8 +176,9 @@ typedef NS_ENUM(NSInteger, KKSettingsSection) {
 - (void)switchChanged:(UISwitch *)sender {
     KKPreferences *prefs = [KKPreferences shared];
     switch (sender.tag) {
-        case 100: prefs.antiDeleteMessage = sender.isOn; break;
-        case 101: prefs.antiDeleteMedia   = sender.isOn; break;
+        case 100: prefs.antiDeleteMessage   = sender.isOn; break;
+        case 101: prefs.antiDeleteMedia     = sender.isOn; break;
+        case 102: prefs.backgroundKeepAlive = sender.isOn; break;
         case 200: prefs.stealthRead       = sender.isOn; break;
         case 201: prefs.stealthReadOnReply = sender.isOn; break;
         case 300: prefs.adBlock           = sender.isOn; break;

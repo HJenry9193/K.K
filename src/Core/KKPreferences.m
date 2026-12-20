@@ -2,9 +2,10 @@
 
 NSNotificationName const KKPreferencesDidChangeNotification = @"com.kk.tweak.preferencesDidChange";
 
-static NSString *const kKKAntiDeleteMessage = @"com.kk.tweak.antiDeleteMessage";
-static NSString *const kKKAntiDeleteMedia   = @"com.kk.tweak.antiDeleteMedia";
-static NSString *const kKKStealthRead       = @"com.kk.tweak.stealthRead";
+static NSString *const kKKAntiDeleteMessage   = @"com.kk.tweak.antiDeleteMessage";
+static NSString *const kKKAntiDeleteMedia     = @"com.kk.tweak.antiDeleteMedia";
+static NSString *const kKKBackgroundKeepAlive = @"com.kk.tweak.backgroundKeepAlive";
+static NSString *const kKKStealthRead         = @"com.kk.tweak.stealthRead";
 static NSString *const kKKStealthReadReply  = @"com.kk.tweak.stealthReadOnReply";
 static NSString *const kKKAdBlock           = @"com.kk.tweak.adBlock";
 static NSString *const kKKHiddenTabs        = @"com.kk.tweak.hiddenTabs";
@@ -18,6 +19,7 @@ static NSString *const kKKDebugLogging      = @"com.kk.tweak.debugLogging";
 @implementation KKPreferences {
     BOOL _antiDeleteMessage;
     BOOL _antiDeleteMedia;
+    BOOL _backgroundKeepAlive;
     BOOL _stealthRead;
     BOOL _stealthReadOnReply;
     BOOL _adBlock;
@@ -39,14 +41,15 @@ static NSString *const kKKDebugLogging      = @"com.kk.tweak.debugLogging";
     if (self) {
         _defaults = [NSUserDefaults standardUserDefaults];
         [_defaults registerDefaults:@{
-            kKKAntiDeleteMessage: @YES,
-            kKKAntiDeleteMedia:   @YES,
-            kKKStealthRead:       @NO,
-            kKKStealthReadReply:  @YES,
-            kKKAdBlock:           @YES,
-            kKKHiddenTabs:        @[],
-            kKKPartialCopy:       @YES,
-            kKKDebugLogging:      @NO
+            kKKAntiDeleteMessage:   @YES,
+            kKKAntiDeleteMedia:     @YES,
+            kKKBackgroundKeepAlive: @YES,
+            kKKStealthRead:         @NO,
+            kKKStealthReadReply:    @YES,
+            kKKAdBlock:             @YES,
+            kKKHiddenTabs:          @[],
+            kKKPartialCopy:         @YES,
+            kKKDebugLogging:        @NO
         }];
         [self reloadCachedFlags];
     }
@@ -54,9 +57,10 @@ static NSString *const kKKDebugLogging      = @"com.kk.tweak.debugLogging";
 }
 
 - (void)reloadCachedFlags {
-    _antiDeleteMessage  = [_defaults boolForKey:kKKAntiDeleteMessage];
-    _antiDeleteMedia    = [_defaults boolForKey:kKKAntiDeleteMedia];
-    _stealthRead        = [_defaults boolForKey:kKKStealthRead];
+    _antiDeleteMessage   = [_defaults boolForKey:kKKAntiDeleteMessage];
+    _antiDeleteMedia     = [_defaults boolForKey:kKKAntiDeleteMedia];
+    _backgroundKeepAlive = [_defaults boolForKey:kKKBackgroundKeepAlive];
+    _stealthRead         = [_defaults boolForKey:kKKStealthRead];
     _stealthReadOnReply = [_defaults boolForKey:kKKStealthReadReply];
     _adBlock            = [_defaults boolForKey:kKKAdBlock];
     _partialCopy        = [_defaults boolForKey:kKKPartialCopy];
@@ -87,6 +91,16 @@ static NSString *const kKKDebugLogging      = @"com.kk.tweak.debugLogging";
 - (void)setAntiDeleteMedia:(BOOL)antiDeleteMedia {
     _antiDeleteMedia = antiDeleteMedia;
     [self.defaults setBool:antiDeleteMedia forKey:kKKAntiDeleteMedia];
+    [self postChange];
+}
+
+- (BOOL)backgroundKeepAlive {
+    return _backgroundKeepAlive;
+}
+
+- (void)setBackgroundKeepAlive:(BOOL)backgroundKeepAlive {
+    _backgroundKeepAlive = backgroundKeepAlive;
+    [self.defaults setBool:backgroundKeepAlive forKey:kKKBackgroundKeepAlive];
     [self postChange];
 }
 
@@ -176,7 +190,7 @@ static NSString *const kKKDebugLogging      = @"com.kk.tweak.debugLogging";
 
 - (void)resetToDefaults {
     NSArray *keys = @[
-        kKKAntiDeleteMessage, kKKAntiDeleteMedia,
+        kKKAntiDeleteMessage, kKKAntiDeleteMedia, kKKBackgroundKeepAlive,
         kKKStealthRead, kKKStealthReadReply,
         kKKAdBlock, kKKHiddenTabs,
         kKKPartialCopy, kKKDebugLogging

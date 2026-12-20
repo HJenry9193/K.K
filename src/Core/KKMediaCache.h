@@ -2,6 +2,8 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+FOUNDATION_EXPORT NSNotificationName const KKMessageDidMarkDeletedNotification;
+
 @interface KKMediaCache : NSObject
 
 + (instancetype)shared;

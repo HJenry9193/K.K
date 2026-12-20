@@ -26,6 +26,9 @@ static dispatch_queue_t gKKDeferredQueue = nil;
 static void *gKKDeferredBlockPtr = NULL; // Retained via _Block_copy
 
 static BOOL KKIsReadAllowedNow(void) {
+    if (KKShouldDeferReadReceiptsInBackground()) {
+        return NO;
+    }
     if (![KKPreferences shared].stealthRead) {
         return YES;
     }
@@ -33,6 +36,32 @@ static BOOL KKIsReadAllowedNow(void) {
     BOOL allowed = (CFAbsoluteTimeGetCurrent() < gKKAllowReadUntilTime);
     os_unfair_lock_unlock(&gKKReadLock);
     return allowed;
+}
+
+void KKFlushDeferredBackgroundReadReceipts(void) {
+    if ([KKPreferences shared].stealthRead) {
+        return;
+    }
+    dispatch_queue_t q = nil;
+    void *blkPtr = NULL;
+
+    os_unfair_lock_lock(&gKKReadLock);
+    q = gKKDeferredQueue;
+    blkPtr = gKKDeferredBlockPtr;
+    gKKDeferredQueue = nil;
+    gKKDeferredBlockPtr = NULL;
+    os_unfair_lock_unlock(&gKKReadLock);
+
+    if (q && blkPtr && orig_dispatch_sync) {
+        KKLog(@"BackgroundKeepAlive: flushing deferred read receipt on foreground activation.");
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            dispatch_block_t copiedBlock = (__bridge dispatch_block_t)blkPtr;
+            orig_dispatch_sync(q, copiedBlock);
+            _Block_release(blkPtr);
+        });
+    } else if (blkPtr) {
+        _Block_release(blkPtr);
+    }
 }
 
 static void KKFlushDeferredReadReceiptsOnReply(void) {
@@ -69,19 +98,20 @@ static void kk_dispatch_sync(dispatch_queue_t queue, DISPATCH_NOESCAPE dispatch_
         // Fast pure-C check on queue label first so 99.99% of dispatch_sync calls touch zero ObjC objects
         const char *label = dispatch_queue_get_label(queue);
         if (label && label[0] == 'i' && strcmp(label, kKKDecunreadQueueLabel) == 0) {
-            if ([KKPreferences shared].stealthRead && !KKIsReadAllowedNow()) {
+            BOOL bgDefer = KKShouldDeferReadReceiptsInBackground();
+            if ((bgDefer || [KKPreferences shared].stealthRead) && !KKIsReadAllowedNow()) {
                 os_unfair_lock_lock(&gKKReadLock);
                 if (gKKDeferredBlockPtr) {
                     _Block_release(gKKDeferredBlockPtr);
                     gKKDeferredBlockPtr = NULL;
                 }
-                if ([KKPreferences shared].stealthReadOnReply) {
+                if (bgDefer || [KKPreferences shared].stealthReadOnReply) {
                     gKKDeferredQueue = queue;
                     gKKDeferredBlockPtr = _Block_copy((__bridge const void *)block);
                 }
                 os_unfair_lock_unlock(&gKKReadLock);
 
-                KKLog(@"StealthRead: blocked DecunreadProcessBuffer enqueue.");
+                KKLog(@"StealthRead/BG: deferred DecunreadProcessBuffer enqueue (bg=%d).", bgDefer);
                 return;
             }
         }

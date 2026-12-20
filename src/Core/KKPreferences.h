@@ -11,6 +11,7 @@ FOUNDATION_EXPORT NSNotificationName const KKPreferencesDidChangeNotification;
 // Message & Media
 @property (nonatomic, assign) BOOL antiDeleteMessage;
 @property (nonatomic, assign) BOOL antiDeleteMedia;
+@property (nonatomic, assign) BOOL backgroundKeepAlive;
 
 // Privacy
 @property (nonatomic, assign) BOOL stealthRead;

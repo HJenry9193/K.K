@@ -1,6 +1,8 @@
 #import "KKMediaCache.h"
 #import "KKRuntimeHelper.h"
 
+NSNotificationName const KKMessageDidMarkDeletedNotification = @"com.kk.tweak.messageDidMarkDeleted";
+
 static NSString *const kKKDeletedIndexFile = @"deleted_messages.plist";
 static NSString *const kKKLiveTextIndexFile = @"live_message_texts.plist";
 static const NSUInteger kKKMaxLiveTextCacheCount = 2500;
@@ -30,7 +32,10 @@ static const NSUInteger kKKMaxLiveTextCacheCount = 2500;
     NSString *trimmed = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (trimmed.length == 0) return YES;
     if ([trimmed isEqualToString:@"삭제된 메시지입니다."] ||
+        [trimmed isEqualToString:@"메시지가 삭제되었습니다."] ||
+        [trimmed isEqualToString:@"삭제된 메시지"] ||
         [trimmed isEqualToString:@"Deleted message."] ||
+        [trimmed isEqualToString:@"This message has been deleted."] ||
         [trimmed isEqualToString:@"{}"]) {
         return YES;
     }
@@ -139,6 +144,12 @@ static const NSUInteger kKKMaxLiveTextCacheCount = 2500;
     if (changed) {
         KKLog(@"Recorded deleted serverLogID=%@ (hasText=%d)", messageID, cleanText.length > 0);
     }
+    NSString *copiedID = [messageID copy];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[NSNotificationCenter defaultCenter] postNotificationName:KKMessageDidMarkDeletedNotification
+                                                            object:self
+                                                          userInfo:@{ @"logID": copiedID }];
+    });
 }
 
 - (BOOL)isMessageDeleted:(NSString *)messageID {

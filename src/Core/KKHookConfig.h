@@ -5,7 +5,7 @@
 // ============================================================================
 
 #define KK_TWEAK_NAME @"K.K"
-#define KK_TWEAK_VERSION @"0.1.1"
+#define KK_TWEAK_VERSION @"0.1.2"
 
 // LocoChatLogObjectType.deletedMask bitflag in SQLite `Message.type` column (1 << 14 = 16384)
 static const int64_t kKKDeletedMessageTypeMask __attribute__((unused)) = 0x4000;
@@ -31,9 +31,12 @@ static NSString *const kKKLeverageMessageClassName  __attribute__((unused)) = @"
 static NSString *const kKKPlusLeverageMsgClassName  __attribute__((unused)) = @"_TtC11TalkAppBase19PlusLeverageMessage";
 static NSString *const kKKUniversalMessageClassName __attribute__((unused)) = @"_TtC11TalkAppBase16UniversalMessage";
 
-// 3. Stealth Read & Chat List Preview — TalkSharedBase `Chat` & DecunreadProcessBuffer queue label
-static NSString *const kKKChatEntityClassName       __attribute__((unused)) = @"Chat";
-static const char *const kKKDecunreadQueueLabel     __attribute__((unused)) = "io.DecunreadBuffer";
+// 3. Stealth Read, Chat List Preview & Background LOCO Keep-Alive
+static NSString *const kKKChatEntityClassName         __attribute__((unused)) = @"Chat";
+static const char *const kKKDecunreadQueueLabel       __attribute__((unused)) = "io.DecunreadBuffer";
+static NSString *const kKKTalkSceneDelegateClassName  __attribute__((unused)) = @"_TtC9KakaoTalk17TalkSceneDelegate";
+static NSString *const kKKTalkAppDelegateClassName    __attribute__((unused)) = @"_TtC9KakaoTalk15TalkAppDelegate";
+static NSString *const kKKCarriageControllerClassName __attribute__((unused)) = @"_TtC9Messaging18CarriageController";
 
 // 4. Main Tab Bar (KakaoTalk v26.11.1)
 static NSString *const kKKMainTabBarVCClassName     __attribute__((unused)) = @"_TtC9KakaoTalk20MainTabBarController";

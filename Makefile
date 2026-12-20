@@ -23,11 +23,12 @@ KK_FILES = \
 	src/Hooks/AdBlock.m \
 	src/Hooks/TabCleaner.m \
 	src/Hooks/PartialCopy.m \
-	src/Hooks/SettingsInjection.m
+	src/Hooks/SettingsInjection.m \
+	src/Hooks/BackgroundKeepAlive.m
 
 KK_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Wno-unused-parameter -Wno-unused-variable -Isrc -Isrc/Core -Isrc/UI -Isrc/Hooks
 KK_LDFLAGS = -Wl,-dead_strip_dylibs
-KK_FRAMEWORKS = UIKit Foundation CoreGraphics QuartzCore UserNotifications
+KK_FRAMEWORKS = UIKit Foundation CoreGraphics QuartzCore UserNotifications AVFoundation CoreData
 
 ifeq ($(SIDELOAD),1)
 	KK_CFLAGS += -DKK_SIDELOAD=1

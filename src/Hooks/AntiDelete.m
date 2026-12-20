@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <UserNotifications/UserNotifications.h>
+#import <objc/runtime.h>
 #import <sqlite3.h>
 #import <dlfcn.h>
 #import <unistd.h>
@@ -14,6 +15,9 @@
 #import "fishhook.h"
 
 static const NSInteger kKKDeletedBadgeTag = 0x4B4B4445; // 'KKDE'
+static const void *kKKDeletedMessageAssocKey = &kKKDeletedMessageAssocKey;
+static const void *kKKBadgeLeadingConstraintKey = &kKKBadgeLeadingConstraintKey;
+static const void *kKKBadgeTrailingConstraintKey = &kKKBadgeTrailingConstraintKey;
 
 @interface NSObject (KKKakaoAntiDeleteSelectors)
 - (NSInteger)sectionSentRawValue;
@@ -820,6 +824,206 @@ static void KKHarvestDeliveredPushNotifications(void) {
     }];
 }
 
+static NSHashTable<UIViewController *> *gKKActiveChatTableVCs = nil;
+
+static NSString *KKExtractServerLogIDFromMessage(id msg) {
+    if (!msg) return nil;
+    NSString *desc = [msg description];
+    if (desc.length == 0) return nil;
+    NSString *logID = [KKRuntimeHelper extractIntegerField:@"serverLogID:" fromDescription:desc];
+    if (logID.length == 0) {
+        logID = [KKRuntimeHelper extractIntegerField:@"serverLogId:" fromDescription:desc];
+    }
+    if (logID.length == 0) {
+        logID = [KKRuntimeHelper extractIntegerField:@"logID:" fromDescription:desc];
+    }
+    return ([logID isEqualToString:@"0"]) ? nil : logID;
+}
+
+/// Walks `root` subviews (depth <= 4) to locate `_TtC9KakaoTalk19UserMessageCellView` (or subclass)
+/// and extracts both its `message` ivar and horizontal bubble center so we know left vs right alignment.
+static UIView *KKFindMessageCellViewInHierarchy(UIView *root, int depth) {
+    if (!root || depth > 4) return nil;
+    NSString *clsName = NSStringFromClass([root class]);
+    if ([clsName containsString:@"MessageCellView"]) {
+        return root;
+    }
+    for (UIView *sub in root.subviews) {
+        UIView *found = KKFindMessageCellViewInHierarchy(sub, depth + 1);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static id KKExtractChatMessageFromCell(UITableViewCell *cell) {
+    UIView *msgCellView = KKFindMessageCellViewInHierarchy(cell, 0);
+    if (!msgCellView) return nil;
+    Ivar msgIvar = class_getInstanceVariable([msgCellView class], "message");
+    if (msgIvar) {
+        return object_getIvar(msgCellView, msgIvar);
+    }
+    return nil;
+}
+
+static BOOL KKDetectIsOutgoingRightAlignedBubble(UITableViewCell *cell, UIView *msgCellView) {
+    CGFloat cellWidth = cell.bounds.size.width;
+    if (cellWidth < 100.0) cellWidth = UIScreen.mainScreen.bounds.size.width;
+    UIView *probeRoot = msgCellView ?: cell.contentView;
+    if (!probeRoot) return NO;
+
+    // Inspect visible subviews inside UserMessageCellView / contentView to determine where the main bubble sits
+    CGFloat weightedMidX = 0.0;
+    CGFloat maxArea = 0.0;
+    for (UIView *sub in probeRoot.subviews) {
+        if (sub.hidden || sub.alpha < 0.05 || sub.tag == kKKDeletedBadgeTag) continue;
+        CGRect frameInCell = [sub convertRect:sub.bounds toView:cell];
+        if (frameInCell.size.width >= cellWidth * 0.92 || frameInCell.size.width < 16.0 || frameInCell.size.height < 16.0) {
+            continue;
+        }
+        CGFloat area = frameInCell.size.width * frameInCell.size.height;
+        if (area > maxArea) {
+            maxArea = area;
+            weightedMidX = CGRectGetMidX(frameInCell);
+        }
+    }
+    if (maxArea > 0.0) {
+        return (weightedMidX > cellWidth * 0.54);
+    }
+    return NO;
+}
+
+static BOOL KKIsChatMessageMarkedDeleted(id msg) {
+    if (!msg) return NO;
+    NSNumber *assoc = objc_getAssociatedObject(msg, kKKDeletedMessageAssocKey);
+    if (assoc.boolValue) {
+        return YES;
+    }
+    NSString *logID = KKExtractServerLogIDFromMessage(msg);
+    if (logID.length > 0 && [[KKMediaCache shared] isMessageDeleted:logID]) {
+        objc_setAssociatedObject(msg, kKKDeletedMessageAssocKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return YES;
+    }
+    return NO;
+}
+
+static void KKApplyDeletedBadgeStateToCell(id chattingTableVC,
+                                           UITableView *tableView,
+                                           UITableViewCell *cell,
+                                           NSIndexPath *indexPath) {
+    if (![cell isKindOfClass:[UITableViewCell class]]) return;
+
+    // Remove any legacy badge placed inside contentView in older builds
+    UIView *legacyInContent = (cell.contentView != (UIView *)cell) ? [cell.contentView viewWithTag:kKKDeletedBadgeTag] : nil;
+    if (legacyInContent) {
+        [legacyInContent removeFromSuperview];
+    }
+
+    UILabel *badge = (UILabel *)[cell viewWithTag:kKKDeletedBadgeTag];
+    if (![KKPreferences shared].antiDeleteMessage) {
+        badge.hidden = YES;
+        return;
+    }
+
+    id msg = KKExtractChatMessageFromCell(cell);
+    if (!msg && chattingTableVC && indexPath && [chattingTableVC respondsToSelector:@selector(chatMessage:)]) {
+        // Section 0 is the main message list in ChattingTableViewController (`sectionSentRawValue` is the transient sending section)
+        BOOL canQueryRow = (indexPath.section == 0);
+        if (!canQueryRow && [chattingTableVC respondsToSelector:@selector(sectionSentRawValue)]) {
+            canQueryRow = (indexPath.section != [chattingTableVC sectionSentRawValue]);
+        }
+        if (canQueryRow) {
+            @try {
+                msg = [chattingTableVC chatMessage:(long long)indexPath.row];
+            } @catch (__unused NSException *e) {
+                msg = nil;
+            }
+        }
+    }
+
+    BOOL isDeleted = KKIsChatMessageMarkedDeleted(msg);
+    if (isDeleted) {
+        if (!badge) {
+            badge = [[UILabel alloc] init];
+            badge.tag = kKKDeletedBadgeTag;
+            badge.text = @"  삭제됨  ";
+            badge.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightBold];
+            badge.textColor = [UIColor whiteColor];
+            badge.backgroundColor = [[UIColor systemRedColor] colorWithAlphaComponent:0.92];
+            badge.layer.cornerRadius = 8.5;
+            badge.layer.zPosition = 9999.0;
+            badge.clipsToBounds = YES;
+            badge.userInteractionEnabled = NO;
+            badge.translatesAutoresizingMaskIntoConstraints = NO;
+            [cell addSubview:badge];
+
+            NSLayoutConstraint *leadingC = [badge.leadingAnchor constraintEqualToAnchor:cell.leadingAnchor constant:14.0];
+            NSLayoutConstraint *trailingC = [badge.trailingAnchor constraintEqualToAnchor:cell.trailingAnchor constant:-14.0];
+            objc_setAssociatedObject(badge, kKKBadgeLeadingConstraintKey, leadingC, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(badge, kKKBadgeTrailingConstraintKey, trailingC, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+            [NSLayoutConstraint activateConstraints:@[
+                [badge.centerYAnchor constraintEqualToAnchor:cell.centerYAnchor],
+                [badge.heightAnchor constraintEqualToConstant:17.0],
+                trailingC
+            ]];
+        }
+
+        UIView *msgCellView = KKFindMessageCellViewInHierarchy(cell, 0);
+        BOOL isOutgoing = KKDetectIsOutgoingRightAlignedBubble(cell, msgCellView);
+        NSLayoutConstraint *leadingC = objc_getAssociatedObject(badge, kKKBadgeLeadingConstraintKey);
+        NSLayoutConstraint *trailingC = objc_getAssociatedObject(badge, kKKBadgeTrailingConstraintKey);
+        if (leadingC && trailingC) {
+            if (isOutgoing) {
+                trailingC.active = NO;
+                leadingC.active = YES;
+            } else {
+                leadingC.active = NO;
+                trailingC.active = YES;
+            }
+        }
+
+        badge.hidden = NO;
+        [cell bringSubviewToFront:badge];
+    } else {
+        badge.hidden = YES;
+    }
+}
+
+static UITableView *KKFindTableViewInController(UIViewController *vc) {
+    if (!vc || !vc.isViewLoaded) return nil;
+    if ([vc isKindOfClass:[UITableViewController class]]) {
+        return ((UITableViewController *)vc).tableView;
+    }
+    if ([vc.view isKindOfClass:[UITableView class]]) {
+        return (UITableView *)vc.view;
+    }
+    for (UIView *sub in vc.view.subviews) {
+        if ([sub isKindOfClass:[UITableView class]]) {
+            return (UITableView *)sub;
+        }
+    }
+    return nil;
+}
+
+static void KKRefreshVisibleChatCellsForDeletedBadge(void) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            KKRefreshVisibleChatCellsForDeletedBadge();
+        });
+        return;
+    }
+    for (UIViewController *vc in [gKKActiveChatTableVCs allObjects]) {
+        UITableView *tv = KKFindTableViewInController(vc);
+        if (!tv || !tv.window) continue;
+        for (NSIndexPath *ip in [tv indexPathsForVisibleRows]) {
+            UITableViewCell *cell = [tv cellForRowAtIndexPath:ip];
+            if (cell) {
+                KKApplyDeletedBadgeStateToCell(vc, tv, cell, ip);
+            }
+        }
+    }
+}
+
 @interface KKChatMessageAntiDeleteHooks : NSObject
 @end
 
@@ -827,9 +1031,12 @@ static void KKHarvestDeliveredPushNotifications(void) {
 
 - (id)kk_updateType:(int)newType {
     if ([KKPreferences shared].antiDeleteMessage && KKIsDeletedMessageTypeValue(newType)) {
-        NSString *logID = [KKRuntimeHelper extractIntegerField:@"serverLogID:" fromDescription:[self description]];
+        objc_setAssociatedObject(self, kKKDeletedMessageAssocKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        NSString *logID = KKExtractServerLogIDFromMessage(self);
         if (logID.length > 0) {
             [[KKMediaCache shared] markMessageAsDeleted:logID originalText:nil];
+        } else {
+            KKRefreshVisibleChatCellsForDeletedBadge();
         }
         KKLog(@"AntiDelete blocked ChatMessage -updateType:%d for serverLogID=%@", newType, logID ?: @"?");
         return self;
@@ -840,54 +1047,23 @@ static void KKHarvestDeliveredPushNotifications(void) {
 - (void)kk_chat_tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath {
     [self kk_chat_tableView:tableView willDisplayCell:cell forRowAtIndexPath:indexPath];
 
-    if (![cell isKindOfClass:[UITableViewCell class]]) return;
-    UIView *hostView = cell.contentView ?: cell;
-    UILabel *badge = (UILabel *)[hostView viewWithTag:kKKDeletedBadgeTag];
-
-    if (![KKPreferences shared].antiDeleteMessage) {
-        badge.hidden = YES;
-        return;
-    }
-
-    BOOL isDeleted = NO;
-    if ([self respondsToSelector:@selector(sectionSentRawValue)] &&
-        [self respondsToSelector:@selector(chatMessage:)]) {
-        NSInteger sentSection = [self sectionSentRawValue];
-        if (indexPath.section == sentSection) {
-            id msg = [self chatMessage:(long long)indexPath.row];
-            if (msg) {
-                NSString *logID = [KKRuntimeHelper extractIntegerField:@"serverLogID:" fromDescription:[msg description]];
-                if (logID.length > 0 && [[KKMediaCache shared] isMessageDeleted:logID]) {
-                    isDeleted = YES;
-                }
-            }
+    if ([self isKindOfClass:[UIViewController class]]) {
+        if (!gKKActiveChatTableVCs) {
+            gKKActiveChatTableVCs = [NSHashTable weakObjectsHashTable];
         }
+        [gKKActiveChatTableVCs addObject:(UIViewController *)self];
     }
+    KKApplyDeletedBadgeStateToCell(self, tableView, cell, indexPath);
+}
 
-    if (isDeleted) {
-        if (!badge) {
-            badge = [[UILabel alloc] init];
-            badge.tag = kKKDeletedBadgeTag;
-            badge.text = @" 삭제됨 ";
-            badge.font = [UIFont systemFontOfSize:10.0 weight:UIFontWeightBold];
-            badge.textColor = [UIColor whiteColor];
-            badge.backgroundColor = [[UIColor systemRedColor] colorWithAlphaComponent:0.88];
-            badge.layer.cornerRadius = 4.5;
-            badge.clipsToBounds = YES;
-            badge.translatesAutoresizingMaskIntoConstraints = NO;
-            [hostView addSubview:badge];
+- (void)kk_didDeletedMessage:(id)arg {
+    [self kk_didDeletedMessage:arg];
+    KKRefreshVisibleChatCellsForDeletedBadge();
+}
 
-            [NSLayoutConstraint activateConstraints:@[
-                [badge.topAnchor constraintEqualToAnchor:hostView.topAnchor constant:2.0],
-                [badge.trailingAnchor constraintEqualToAnchor:hostView.trailingAnchor constant:-12.0],
-                [badge.heightAnchor constraintEqualToConstant:16.0]
-            ]];
-        }
-        badge.hidden = NO;
-        [hostView bringSubviewToFront:badge];
-    } else {
-        badge.hidden = YES;
-    }
+- (void)kk_onNotifyChatMessageDeleted:(id)note {
+    [self kk_onNotifyChatMessageDeleted:note];
+    KKRefreshVisibleChatCellsForDeletedBadge();
 }
 
 @end
@@ -985,6 +1161,18 @@ void KKInitAntiDeleteHooks(void) {
                                                       usingBlock:^(__unused NSNotification *note) {
             KKHarvestDeliveredPushNotifications();
         }];
+        [[NSNotificationCenter defaultCenter] addObserverForName:KKMessageDidMarkDeletedNotification
+                                                          object:nil
+                                                           queue:[NSOperationQueue mainQueue]
+                                                      usingBlock:^(__unused NSNotification *note) {
+            KKRefreshVisibleChatCellsForDeletedBadge();
+        }];
+        [[NSNotificationCenter defaultCenter] addObserverForName:KKPreferencesDidChangeNotification
+                                                          object:nil
+                                                           queue:[NSOperationQueue mainQueue]
+                                                      usingBlock:^(__unused NSNotification *note) {
+            KKRefreshVisibleChatCellsForDeletedBadge();
+        }];
 
         cHooksInstalled = YES;
     }
@@ -1026,12 +1214,23 @@ void KKInitAntiDeleteHooks(void) {
                                      swizzledImpClass:[KKChatMessageAntiDeleteHooks class]];
     }
 
-    // Hook ChattingTableViewController -tableView:willDisplayCell:forRowAtIndexPath: for [삭제됨] badge
+    // Hook ChattingTableViewController & BaseChattingViewController for live [삭제됨] badge rendering
     Class chattingTableVCCls = NSClassFromString(kKKChattingTableVCClassName);
     if (chattingTableVCCls) {
         [KKRuntimeHelper swizzleInstanceMethodOnClass:chattingTableVCCls
                                      originalSelector:@selector(tableView:willDisplayCell:forRowAtIndexPath:)
                                      swizzledSelector:@selector(kk_chat_tableView:willDisplayCell:forRowAtIndexPath:)
+                                     swizzledImpClass:[KKChatMessageAntiDeleteHooks class]];
+        [KKRuntimeHelper swizzleInstanceMethodOnClass:chattingTableVCCls
+                                     originalSelector:@selector(didDeletedMessage:)
+                                     swizzledSelector:@selector(kk_didDeletedMessage:)
+                                     swizzledImpClass:[KKChatMessageAntiDeleteHooks class]];
+    }
+    Class baseChattingVCCls = NSClassFromString(kKKBaseChattingVCClassName);
+    if (baseChattingVCCls) {
+        [KKRuntimeHelper swizzleInstanceMethodOnClass:baseChattingVCCls
+                                     originalSelector:@selector(onNotifyChatMessageDeleted:)
+                                     swizzledSelector:@selector(kk_onNotifyChatMessageDeleted:)
                                      swizzledImpClass:[KKChatMessageAntiDeleteHooks class]];
     }
 }

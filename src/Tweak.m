@@ -12,6 +12,7 @@ static void KKInstallAllHooks(void) {
     KKInitTabCleanerHooks();
     KKInitPartialCopyHooks();
     KKInitSettingsInjectionHooks();
+    KKInitBackgroundKeepAliveHooks();
 }
 
 __attribute__((constructor))

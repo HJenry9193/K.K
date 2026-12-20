@@ -6,13 +6,26 @@
 #import "KKHookConfig.h"
 
 // ============================================================================
-// AdBlock — 4-Layer Ad Elimination for KakaoTalk v26.11.1
+// AdBlock — 5-Layer Ad & Blank-Section Elimination for KakaoTalk v26.11.1
 // Layer 1: NSURLProtocol + NSURLSessionConfiguration blocking AdFit / BizBoard / BrandChip endpoints
 //          (`serv*.ds.kakao.com`, `bc.ds.kakao.com`, `display*.ad.daum.net`, `adfit*.kakao.com`, `kyson.kakao.com`)
 // Layer 2: Purges AdFitDiskCacheStore / BizBoardAdDiskCache on disk so cached ads disappear immediately
-// Layer 3: Short-circuits all AdFitPM Loader, Provider, and NativeAd binder classes
-// Layer 4: Collapses UIKit / UICollectionView / SwiftUI hosting ad cells & views to 0x0
+// Layer 3: Short-circuits all AdFitPM Loader, Provider, BizboardManager, and NativeAd binder classes
+// Layer 4: Collapses UIKit / UICollectionViewCell / UITableViewCell / SwiftUI hosting ad views to 0x0
+// Layer 5: Collapses dedicated UICollectionViewCompositionalLayout ad sections (e.g. Friends Tab top
+//          `bizboard` / `globalBizboard` section) to 0.01pt height & zero contentInsets so NO blank
+//          banner space remains above "업데이트 프로필" or chat rows!
 // ============================================================================
+
+static const void *kKKCollapsedSectionIDsKey = &kKKCollapsedSectionIDsKey;
+static const void *kKKCollapsedSectionIdxKey = &kKKCollapsedSectionIdxKey;
+static const void *kKKPendingInvalidateKey   = &kKKPendingInvalidateKey;
+static __thread BOOL tKKWrappingCompositionalLayout = NO;
+
+@interface NSObject (KKDiffableDataSourceIntrospection)
+- (nullable id)sectionIdentifierForIndex:(NSInteger)index;
+- (nullable id)itemIdentifierForIndexPath:(NSIndexPath *)indexPath;
+@end
 
 #pragma mark - Layer 1: Ad Server Network Blocker (NSURLProtocol)
 
@@ -159,6 +172,21 @@ static BOOL KKIsAdViewInstance(UIView *view) {
     return KKIsAdViewClassName(NSStringFromClass([view class]));
 }
 
+static void KKZeroConstraintsRecursively(UIView *root, int maxDepth) {
+    if (![root isKindOfClass:[UIView class]] || maxDepth < 0) return;
+    for (NSLayoutConstraint *c in root.constraints) {
+        if ((c.firstAttribute == NSLayoutAttributeHeight || c.firstAttribute == NSLayoutAttributeWidth) &&
+            c.secondItem == nil && c.constant > 0.0) {
+            c.constant = 0.0;
+        }
+    }
+    if (maxDepth > 0) {
+        for (UIView *sub in root.subviews) {
+            KKZeroConstraintsRecursively(sub, maxDepth - 1);
+        }
+    }
+}
+
 static void KKCollapseSingleView(UIView *view) {
     if (![view isKindOfClass:[UIView class]]) return;
     view.hidden = YES;
@@ -166,12 +194,8 @@ static void KKCollapseSingleView(UIView *view) {
     view.clipsToBounds = YES;
     view.userInteractionEnabled = NO;
 
-    for (NSLayoutConstraint *c in view.constraints) {
-        if ((c.firstAttribute == NSLayoutAttributeHeight || c.firstAttribute == NSLayoutAttributeWidth) &&
-            c.firstItem == (id)view) {
-            c.constant = 0.0;
-        }
-    }
+    KKZeroConstraintsRecursively(view, 2);
+
     CGRect f = view.frame;
     if (f.size.height > 0.0) {
         f.size.height = 0.0;
@@ -184,8 +208,8 @@ static void KKCollapseAdView(UIView *view) {
     if (![view isKindOfClass:[UIView class]]) return;
     KKCollapseSingleView(view);
 
-    // If embedded inside a SwiftUI _UIHostingView / UIViewAdaptor (e.g. Friends/Chats BizBoardBannerPresentableView),
-    // collapse the immediate hosting wrapper and enclosing cell too so no blank card height remains.
+    // If embedded inside a SwiftUI _UIHostingView / UIViewAdaptor or cell contentView,
+    // collapse immediate hosting wrappers and enclosing ad cells so no blank card height remains.
     UIView *sup = view.superview;
     for (int depth = 0; depth < 3 && sup != nil; depth++) {
         NSString *supCls = NSStringFromClass([sup class]);
@@ -252,10 +276,224 @@ static void KKBlockVoidOneIntSelector(NSString *className, SEL sel) {
     class_replaceMethod(cls, sel, newIMP, types);
 }
 
+#pragma mark - Layer 5: UICollectionViewCompositionalLayout Zero-Gap Ad Section Collapsing
+
+static NSCollectionLayoutSection *KKMakeCollapsedLayoutSection(void) {
+    // Note: UIKit requires NSCollectionLayoutDimension > 0.0 (0.0 throws an assertion on iOS 15-18).
+    // 0.01pt with zero insets/spacing/supplementaries renders as 0 pixels with zero gap!
+    NSCollectionLayoutSize *minSize = [NSCollectionLayoutSize
+        sizeWithWidthDimension:[NSCollectionLayoutDimension fractionalWidthDimension:1.0]
+        heightDimension:[NSCollectionLayoutDimension absoluteDimension:0.01]];
+    NSCollectionLayoutItem *item = [NSCollectionLayoutItem itemWithLayoutSize:minSize];
+    NSCollectionLayoutGroup *group = [NSCollectionLayoutGroup horizontalGroupWithLayoutSize:minSize subitems:@[item]];
+    NSCollectionLayoutSection *section = [NSCollectionLayoutSection sectionWithGroup:group];
+    section.contentInsets = NSDirectionalEdgeInsetsZero;
+    section.interGroupSpacing = 0.0;
+    section.boundarySupplementaryItems = @[];
+    section.decorationItems = @[];
+    return section;
+}
+
+static BOOL KKIdentifierLooksLikeDedicatedAdSection(id identifier) {
+    if (!identifier) return NO;
+    NSString *desc = [identifier description];
+    if (desc.length == 0) return NO;
+    if ([desc localizedCaseInsensitiveContainsString:@"bizboard"] ||
+        [desc localizedCaseInsensitiveContainsString:@"adsection"] ||
+        [desc localizedCaseInsensitiveContainsString:@"bannerad"]) {
+        return YES;
+    }
+    NSString *clsName = NSStringFromClass([identifier class]);
+    if (clsName.length > 0 &&
+        ([clsName localizedCaseInsensitiveContainsString:@"bizboard"] ||
+         [clsName localizedCaseInsensitiveContainsString:@"adsection"])) {
+        return YES;
+    }
+    return NO;
+}
+
+static BOOL KKShouldCollapseCompositionalSection(UICollectionViewCompositionalLayout *layout,
+                                                 NSInteger sectionIndex,
+                                                 NSCollectionLayoutSection *origSection) {
+    if (!layout || ![KKPreferences shared].adBlock) return NO;
+
+    // Never collapse an orthogonal horizontal carousel (such as Friends "업데이트 프로필 3",
+    // which holds real friends alongside an individual UpdateProfileADSlotCell item).
+    if (origSection && origSection.orthogonalScrollingBehavior != UICollectionLayoutSectionOrthogonalScrollingBehaviorNone) {
+        return NO;
+    }
+
+    UICollectionView *cv = layout.collectionView;
+    id dataSource = cv.dataSource;
+
+    // 1. Check diffable data source section identifier (collapses immediately on first layout pass!)
+    id secID = nil;
+    if (dataSource && [dataSource respondsToSelector:@selector(sectionIdentifierForIndex:)]) {
+        @try {
+            secID = [dataSource sectionIdentifierForIndex:sectionIndex];
+        } @catch (__unused NSException *e) {
+            secID = nil;
+        }
+    }
+    if (KKIdentifierLooksLikeDedicatedAdSection(secID)) {
+        return YES;
+    }
+
+    // 2. Check if this single-item section's item identifier is a BizBoard / Ad item
+    if (cv && sectionIndex >= 0 && sectionIndex < [cv numberOfSections]) {
+        NSInteger itemCount = [cv numberOfItemsInSection:sectionIndex];
+        if (itemCount == 1 && dataSource && [dataSource respondsToSelector:@selector(itemIdentifierForIndexPath:)]) {
+            @try {
+                id itemID = [dataSource itemIdentifierForIndexPath:[NSIndexPath indexPathForItem:0 inSection:sectionIndex]];
+                if (KKIdentifierLooksLikeDedicatedAdSection(itemID)) {
+                    return YES;
+                }
+            } @catch (__unused NSException *e) {}
+        }
+    }
+
+    // 3. Check section identifiers / indices recorded when an ad cell was dequeued in this layout
+    if (secID) {
+        NSSet *collapsedIDs = objc_getAssociatedObject(layout, kKKCollapsedSectionIDsKey);
+        if ([collapsedIDs containsObject:secID]) {
+            return YES;
+        }
+    }
+    NSMutableIndexSet *collapsedIndices = objc_getAssociatedObject(layout, kKKCollapsedSectionIdxKey);
+    if (sectionIndex >= 0 && [collapsedIndices containsIndex:(NSUInteger)sectionIndex]) {
+        // Verify the section still only holds <= 1 item so shifted multi-item sections are never collapsed
+        if (!cv || (sectionIndex < [cv numberOfSections] && [cv numberOfItemsInSection:sectionIndex] <= 1)) {
+            return YES;
+        } else {
+            [collapsedIndices removeIndex:(NSUInteger)sectionIndex];
+        }
+    }
+
+    return NO;
+}
+
+static void KKRecordAdSectionOnCollectionView(UICollectionView *cv, NSIndexPath *indexPath) {
+    if (!cv || !indexPath || ![KKPreferences shared].adBlock) return;
+    UICollectionViewLayout *rawLayout = cv.collectionViewLayout;
+    if (![rawLayout isKindOfClass:[UICollectionViewCompositionalLayout class]]) return;
+
+    NSInteger sec = indexPath.section;
+    if (sec < 0 || sec >= [cv numberOfSections]) return;
+
+    // Only collapse dedicated banner sections (1 ad cell in the section), never multi-item friend lists
+    if ([cv numberOfItemsInSection:sec] > 1) return;
+
+    id dataSource = cv.dataSource;
+    id secID = nil;
+    if (dataSource && [dataSource respondsToSelector:@selector(sectionIdentifierForIndex:)]) {
+        @try {
+            secID = [dataSource sectionIdentifierForIndex:sec];
+        } @catch (__unused NSException *e) {
+            secID = nil;
+        }
+    }
+
+    BOOL newlyAdded = NO;
+    if (secID) {
+        NSMutableSet *idSet = objc_getAssociatedObject(rawLayout, kKKCollapsedSectionIDsKey);
+        if (!idSet) {
+            idSet = [NSMutableSet set];
+            objc_setAssociatedObject(rawLayout, kKKCollapsedSectionIDsKey, idSet, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (![idSet containsObject:secID]) {
+            [idSet addObject:secID];
+            newlyAdded = YES;
+        }
+    } else {
+        NSMutableIndexSet *idxSet = objc_getAssociatedObject(rawLayout, kKKCollapsedSectionIdxKey);
+        if (!idxSet) {
+            idxSet = [NSMutableIndexSet indexSet];
+            objc_setAssociatedObject(rawLayout, kKKCollapsedSectionIdxKey, idxSet, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (![idxSet containsIndex:(NSUInteger)sec]) {
+            [idxSet addIndex:(NSUInteger)sec];
+            newlyAdded = YES;
+        }
+    }
+
+    if (newlyAdded) {
+        NSNumber *pending = objc_getAssociatedObject(rawLayout, kKKPendingInvalidateKey);
+        if (!pending.boolValue) {
+            objc_setAssociatedObject(rawLayout, kKKPendingInvalidateKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                objc_setAssociatedObject(rawLayout, kKKPendingInvalidateKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [rawLayout invalidateLayout];
+                [cv setNeedsLayout];
+                KKLog(@"AdBlock collapsed dedicated CompositionalLayout ad section %ld in %@",
+                      (long)sec, NSStringFromClass([cv.delegate class]));
+            });
+        }
+    }
+}
+
+@interface KKCompositionalLayoutBox : NSObject
+@property (nonatomic, weak) UICollectionViewCompositionalLayout *layout;
+@end
+
+@implementation KKCompositionalLayoutBox
+@end
+
 @interface KKAdBlockHooks : NSObject
 @end
 
 @implementation KKAdBlockHooks
+
+// UICollectionViewCompositionalLayout -initWithSectionProvider:
+- (instancetype)kk_initWithSectionProvider:(UICollectionViewCompositionalLayoutSectionProvider)sectionProvider {
+    if (!sectionProvider || tKKWrappingCompositionalLayout) {
+        return [self kk_initWithSectionProvider:sectionProvider];
+    }
+    KKCompositionalLayoutBox *box = [[KKCompositionalLayoutBox alloc] init];
+    UICollectionViewCompositionalLayoutSectionProvider wrapped = ^NSCollectionLayoutSection *(NSInteger sectionIndex, id<NSCollectionLayoutEnvironment> env) {
+        NSCollectionLayoutSection *origSection = sectionProvider(sectionIndex, env);
+        if (origSection && KKShouldCollapseCompositionalSection(box.layout, sectionIndex, origSection)) {
+            return KKMakeCollapsedLayoutSection();
+        }
+        return origSection;
+    };
+    tKKWrappingCompositionalLayout = YES;
+    UICollectionViewCompositionalLayout *initialized = (UICollectionViewCompositionalLayout *)[self kk_initWithSectionProvider:wrapped];
+    tKKWrappingCompositionalLayout = NO;
+    box.layout = initialized;
+    return initialized;
+}
+
+// UICollectionViewCompositionalLayout -initWithSectionProvider:configuration:
+- (instancetype)kk_initWithSectionProvider:(UICollectionViewCompositionalLayoutSectionProvider)sectionProvider
+                             configuration:(UICollectionViewCompositionalLayoutConfiguration *)configuration {
+    if (!sectionProvider || tKKWrappingCompositionalLayout) {
+        return [self kk_initWithSectionProvider:sectionProvider configuration:configuration];
+    }
+    KKCompositionalLayoutBox *box = [[KKCompositionalLayoutBox alloc] init];
+    UICollectionViewCompositionalLayoutSectionProvider wrapped = ^NSCollectionLayoutSection *(NSInteger sectionIndex, id<NSCollectionLayoutEnvironment> env) {
+        NSCollectionLayoutSection *origSection = sectionProvider(sectionIndex, env);
+        if (origSection && KKShouldCollapseCompositionalSection(box.layout, sectionIndex, origSection)) {
+            return KKMakeCollapsedLayoutSection();
+        }
+        return origSection;
+    };
+    tKKWrappingCompositionalLayout = YES;
+    UICollectionViewCompositionalLayout *initialized = (UICollectionViewCompositionalLayout *)[self kk_initWithSectionProvider:wrapped configuration:configuration];
+    tKKWrappingCompositionalLayout = NO;
+    box.layout = initialized;
+    return initialized;
+}
+
+// UICollectionView -dequeueReusableCellWithReuseIdentifier:forIndexPath:
+- (UICollectionViewCell *)kk_dequeueReusableCellWithReuseIdentifier:(NSString *)identifier forIndexPath:(NSIndexPath *)indexPath {
+    UICollectionViewCell *cell = [self kk_dequeueReusableCellWithReuseIdentifier:identifier forIndexPath:indexPath];
+    if (cell && [KKPreferences shared].adBlock &&
+        (KKIsAdViewInstance(cell) || KKIsAdViewClassName(identifier))) {
+        KKCollapseAdView(cell);
+        KKRecordAdSectionOnCollectionView((UICollectionView *)self, indexPath);
+    }
+    return cell;
+}
 
 // UIView -didMoveToSuperview
 - (void)kk_didMoveToSuperview {
@@ -293,7 +531,7 @@ static void KKBlockVoidOneIntSelector(NSString *className, SEL sel) {
     [self kk_applyLayoutAttributes:layoutAttributes];
 }
 
-// UICollectionViewCell -preferredLayoutAttributesFittingAttributes: (CompositionalLayout self-sizing cells like UpdateProfileADSlotCell)
+// UICollectionViewCell -preferredLayoutAttributesFittingAttributes:
 - (UICollectionViewLayoutAttributes *)kk_preferredLayoutAttributesFittingAttributes:(UICollectionViewLayoutAttributes *)layoutAttributes {
     UICollectionViewLayoutAttributes *attrs = [self kk_preferredLayoutAttributesFittingAttributes:layoutAttributes];
     if ([KKPreferences shared].adBlock && [self isKindOfClass:[UIView class]] && KKIsAdViewInstance((UIView *)self)) {
@@ -386,7 +624,7 @@ void KKInitAdBlockHooks(void) {
             KKPurgeAdFitDiskCachesAsync();
         }];
 
-        // 3. Block AdFitPM `-loadAd` / `-bind:` across all AdFitPM loader & banner classes
+        // 3. Block AdFitPM `-loadAd` / `-bind:` / `-adViewDidReceiveAd:` across all AdFitPM & Bizboard managers
         NSArray<NSString *> *loadAdClasses = @[
             @"_TtC7AdFitPM14BizBoardAdView",
             @"_TtC7AdFitPM23AdFitGlobalBannerAdView",
@@ -414,12 +652,30 @@ void KKInitAdBlockHooks(void) {
         KKBlockVoidOneObjSelector(@"_TtC7AdFitPM12AdFitFocusAd", @selector(bindWebView:));
         KKBlockVoidOneObjSelector(@"_TtC7AdFitPM16BizBoardProvider", @selector(firstLoadWithDuplicateKey:));
         KKBlockVoidOneObjSelector(@"_TtC7AdFitPM19AdFitNativeAdLoader", @selector(parseWithData:));
+        KKBlockVoidOneObjSelector(@"_TtC23FriendsFeedPresentation32FriendsListGlobalBizboardManager", @selector(adViewDidReceiveAd:));
+        KKBlockVoidOneObjSelector(@"_TtC9KakaoTalk21GlobalBizboardManager", @selector(adViewDidReceiveAd:));
 
         KKBlockVoidOneIntSelector(@"_TtC7AdFitPM18FriendFeedAdLoader", @selector(loadAdWithPosition:));
         KKBlockVoidOneIntSelector(@"_TtC7AdFitPM23ShortFormNativeAdLoader", @selector(loadAdWithPosition:));
     }
 
-    // 4. UIKit & UICollectionViewCell & AdFitPM ObjC swizzles (idempotent)
+    // 4. CompositionalLayout & UICollectionView section-collapsing swizzles (idempotent)
+    [KKRuntimeHelper swizzleInstanceMethodOnClass:[UICollectionViewCompositionalLayout class]
+                                 originalSelector:@selector(initWithSectionProvider:)
+                                 swizzledSelector:@selector(kk_initWithSectionProvider:)
+                                 swizzledImpClass:imp];
+
+    [KKRuntimeHelper swizzleInstanceMethodOnClass:[UICollectionViewCompositionalLayout class]
+                                 originalSelector:@selector(initWithSectionProvider:configuration:)
+                                 swizzledSelector:@selector(kk_initWithSectionProvider:configuration:)
+                                 swizzledImpClass:imp];
+
+    [KKRuntimeHelper swizzleInstanceMethodOnClass:[UICollectionView class]
+                                 originalSelector:@selector(dequeueReusableCellWithReuseIdentifier:forIndexPath:)
+                                 swizzledSelector:@selector(kk_dequeueReusableCellWithReuseIdentifier:forIndexPath:)
+                                 swizzledImpClass:imp];
+
+    // 5. UIKit & UICollectionViewCell & AdFitPM ObjC swizzles (idempotent)
     [KKRuntimeHelper swizzleInstanceMethodOnClass:[UIView class]
                                  originalSelector:@selector(didMoveToSuperview)
                                  swizzledSelector:@selector(kk_didMoveToSuperview)
